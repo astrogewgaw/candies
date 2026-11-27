@@ -1,6 +1,6 @@
-from pathlib import Path
 from abc import abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 
 from autoregistry import Registry
 from typing_extensions import Self
@@ -10,7 +10,6 @@ from candies.base import Candy
 
 @dataclass
 class Interface(Registry, recursive=False, suffix="Interface"):
-
     nf: int
     nt: int
     df: float
@@ -34,7 +33,6 @@ class Interface(Registry, recursive=False, suffix="Interface"):
 
 @dataclass
 class FileInterface(Interface, suffix="File"):
-
     fn: str | Path
 
     @classmethod
@@ -45,7 +43,6 @@ class FileInterface(Interface, suffix="File"):
 
 @dataclass
 class LiveInterface(Interface, suffix="Live"):
-
     @classmethod
     @abstractmethod
     def load(cls) -> Self:

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cyclopts.types import ExistingFile, NonNegativeInt, ExistingDirectory
+from cyclopts.types import ExistingDirectory, ExistingFile, NonNegativeInt
 
 
 def plot(
@@ -11,6 +11,7 @@ def plot(
     saveto: ExistingDirectory = Path.cwd(),
 ):
     from rich.progress import track
+
     from candies.base import Candies
 
     if not show:

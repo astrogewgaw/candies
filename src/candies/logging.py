@@ -1,7 +1,8 @@
+import logging
 import os
 import sys
+
 import orjson
-import logging
 import structlog
 
 

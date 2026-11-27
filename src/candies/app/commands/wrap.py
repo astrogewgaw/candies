@@ -1,9 +1,9 @@
 from pathlib import Path
-from typing import Literal, Annotated
+from typing import Annotated, Literal
 
 from cyclopts import Parameter
+from cyclopts.types import ExistingDirectory, ExistingFile, PositiveInt
 from cyclopts.validators import Number
-from cyclopts.types import PositiveInt, ExistingFile, ExistingDirectory
 
 StoreFormats = Literal["fil", "h5"]
 InterfaceOptions = Literal["gmrt", "sigproc"]
@@ -25,10 +25,11 @@ def wrap(
     gpuid: Annotated[int, Parameter(alias="-g", validator=Number(gte=-1))] = -1,
 ):
     import numpy as np
+
+    from candies.base import Candies, CandiesError
     from candies.classify import classify
     from candies.featurize import featurize
     from candies.interfaces import FileInterface
-    from candies.base import Candies, CandiesError
 
     df = Candies.load(candidates).pandas
     if datafile is not None:

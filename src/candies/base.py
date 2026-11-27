@@ -1,22 +1,22 @@
 import re
-from typing import cast
-from pathlib import Path
-from datetime import datetime
-from dataclasses import field, dataclass
 from collections.abc import MutableSequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import cast
 
-import pytz
 import h5py as h5
 import numpy as np
 import pandas as pd
+import pytz
 import ultraplot as uplt
-from rich.table import Table
 from astropy.time import Time
-from ultraplot.axes import Axes
-from rich.console import Console
 from autoregistry import Registry
+from priwo import readfil, readhdr, writefil
+from rich.console import Console
+from rich.table import Table
 from typing_extensions import Self
-from priwo import readhdr, readfil, writefil
+from ultraplot.axes import Axes
 
 
 class CandiesError(Exception):
@@ -25,7 +25,6 @@ class CandiesError(Exception):
 
 @dataclass
 class Dedispersed:
-
     nt: int
     nf: int
     df: float
@@ -124,7 +123,6 @@ class Dedispersed:
 
 @dataclass
 class DMTransform:
-
     nt: int
     ndms: int
     dm: float
@@ -391,7 +389,6 @@ class Slice:
 
 @dataclass
 class Candy:
-
     dm: float
     t0: float
     wbin: int
@@ -765,7 +762,6 @@ def writeh5(items: list[Candy], fn: str | Path | None = None) -> None:
 
 @dataclass
 class Candies(MutableSequence):
-
     items: list[Candy]
 
     def __len__(self):

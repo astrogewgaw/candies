@@ -1,25 +1,23 @@
 from candies import OptDeps
 
 if OptDeps.SHAZAM.installed:
-
-    from pathlib import Path
-    from datetime import timedelta
     from dataclasses import dataclass
+    from datetime import timedelta
+    from pathlib import Path
 
-    import pytz
-    import numpy as np
     import astropy.units as uzi
+    import numpy as np
+    import pytz
+    from astropy.coordinates import TETE, SkyCoord
     from astropy.time import Time
     from shazam.core import FRBRing
     from typing_extensions import Self
-    from astropy.coordinates import TETE, SkyCoord
 
+    from candies.base import CandiesError, Candy, Slice
     from candies.interfaces.base import LiveInterface
-    from candies.base import Candy, Slice, CandiesError
 
     @dataclass
     class SPOTLIGHTLive(LiveInterface):
-
         @classmethod
         def load(cls) -> Self:
             ring = FRBRing("r")

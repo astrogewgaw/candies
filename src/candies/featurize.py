@@ -1,24 +1,24 @@
 import math
-from typing import cast
 from abc import abstractmethod
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
-from numba import njit, cuda
-from scipy.signal import detrend
 from autoregistry import Registry
 from joblib import Parallel, delayed
+from numba import cuda, njit
+from scipy.signal import detrend
 
 from candies.base import (
-    Slice,
-    Candy,
     Candies,
     CandiesError,
+    Candy,
     Dedispersed,
     DMTransform,
+    Slice,
 )
-from candies.logging import log
 from candies.interfaces import Interface
+from candies.logging import log
 
 
 def znorm(X: np.ndarray) -> np.ndarray:
@@ -302,14 +302,24 @@ class GPUFeaturizer(Featurizer):
         shiftsdevice = cuda.to_device(self.shifts, stream=stream)
         datadevice = cuda.to_device(self.data, stream=stream)
         allshiftsdevice = cuda.to_device(self.allshifts, stream=stream)
-        ddcropped = cuda.device_array((256, 256), order="C", stream=stream, dtype=np.float32)  # type: ignore
-        dmtcropped = cuda.device_array((256, 256), order="C", stream=stream, dtype=np.float32)  # type: ignore
-        dddevice = cuda.device_array((self.nfred, self.ntred), order="C", stream=stream, dtype=np.float32)  # type: ignore
-        dmtdevice = cuda.device_array((self.ndms, self.ntred), order="C", stream=stream, dtype=np.float32)  # type: ignore
+        ddcropped = cuda.device_array(
+            (256, 256), order="C", stream=stream, dtype=np.float32
+        )  # type: ignore
+        dmtcropped = cuda.device_array(
+            (256, 256), order="C", stream=stream, dtype=np.float32
+        )  # type: ignore
+        dddevice = cuda.device_array(
+            (self.nfred, self.ntred), order="C", stream=stream, dtype=np.float32
+        )  # type: ignore
+        dmtdevice = cuda.device_array(
+            (self.ndms, self.ntred), order="C", stream=stream, dtype=np.float32
+        )  # type: ignore
 
         threads = (32, 32)
         blocks = (math.ceil(self.nf / threads[0]), math.ceil(self.nt / threads[1]))
-        calcdd[blocks, threads, stream](dddevice, datadevice, shiftsdevice, self.td, self.fd)  # type: ignore
+        calcdd[blocks, threads, stream](
+            dddevice, datadevice, shiftsdevice, self.td, self.fd
+        )  # type: ignore
 
         threads = (32, 32)
         blocks = (
@@ -331,7 +341,9 @@ class GPUFeaturizer(Featurizer):
 
         threads = (32, 32)
         blocks = (math.ceil(self.nt / threads[0]), math.ceil(self.ndms / threads[1]))
-        calcdmt[blocks, threads, stream](dmtdevice, datadevice, allshiftsdevice, self.td)  # type: ignore
+        calcdmt[blocks, threads, stream](
+            dmtdevice, datadevice, allshiftsdevice, self.td
+        )  # type: ignore
 
         threads = (32, 32)
         blocks = (math.ceil(self.ndms / threads[0]), math.ceil(self.ntred / threads[1]))

@@ -1,10 +1,10 @@
 import mmap
-from pathlib import Path
 from dataclasses import dataclass
+from pathlib import Path
 
+import astropy.units as uzi
 import numpy as np
 from priwo import readhdr
-import astropy.units as uzi
 from typing_extensions import Self
 
 from candies.base import Candy, Slice
@@ -13,7 +13,6 @@ from candies.interfaces.base import FileInterface
 
 @dataclass
 class SIGPROCFile(FileInterface):
-
     nskip: int
 
     @classmethod

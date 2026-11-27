@@ -1,9 +1,9 @@
 from pathlib import Path
-from typing import Literal, Annotated
+from typing import Annotated, Literal
 
 from cyclopts import Parameter
+from cyclopts.types import ExistingDirectory, ExistingFile, PositiveInt
 from cyclopts.validators import Number
-from cyclopts.types import PositiveInt, ExistingFile, ExistingDirectory
 
 ModelOptions = Literal["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]
 
@@ -16,6 +16,7 @@ def label(
     gpuid: Annotated[int, Parameter(alias="-g", validator=Number(gte=-1))] = -1,
 ):
     from rich.progress import track
+
     from candies.base import Candies
     from candies.classify import classify
 

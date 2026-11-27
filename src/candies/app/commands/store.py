@@ -1,8 +1,8 @@
 from pathlib import Path
-from typing import Literal, Annotated
+from typing import Annotated, Literal
 
 from cyclopts import Parameter
-from cyclopts.types import ExistingFile, ExistingDirectory
+from cyclopts.types import ExistingDirectory, ExistingFile
 
 StoreFormats = Literal["fil", "h5"]
 InterfaceOptions = Literal["gmrt", "sigproc"]
@@ -16,8 +16,9 @@ def store(
     storeformat: Annotated[StoreFormats, Parameter(name=["-fmt", "--format"])] = "fil",
 ):
     from rich.progress import track
-    from candies.interfaces import FileInterface
+
     from candies.base import Candies, CandiesError
+    from candies.interfaces import FileInterface
 
     candies = Candies.load(candidates)
 

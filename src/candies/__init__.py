@@ -1,4 +1,4 @@
-from optional_dependencies import auto, OptionalDependencyEnum
+from optional_dependencies import OptionalDependencyEnum, auto
 
 
 class OptDeps(OptionalDependencyEnum):

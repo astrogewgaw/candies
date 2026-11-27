@@ -1,14 +1,15 @@
-import os
 import hashlib
+import os
+from collections.abc import Generator
 from pathlib import Path
-from typing import Literal, Generator
+from typing import Literal
 
-import requests
 import numpy as np
 import onnxruntime as ort
+import requests
 
+from candies.base import Candies, CandiesError, Candy
 from candies.logging import log
-from candies.base import Candy, Candies, CandiesError
 
 REGISTRY = {
     "a": {

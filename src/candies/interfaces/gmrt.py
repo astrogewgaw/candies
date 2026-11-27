@@ -1,10 +1,10 @@
-import re
 import mmap
-from pathlib import Path
+import re
 from dataclasses import dataclass
+from pathlib import Path
 
-import numpy as np
 import astropy.units as uzi
+import numpy as np
 from typing_extensions import Self
 
 from candies.base import Candy, Slice
@@ -13,7 +13,6 @@ from candies.interfaces.base import FileInterface
 
 @dataclass
 class GMRTFile(FileInterface):
-
     @classmethod
     def load(cls, fn: str | Path) -> Self:
         hdr = {}
