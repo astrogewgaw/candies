@@ -11,7 +11,6 @@ import pandas as pd
 import pytz
 import ultraplot as uplt
 from astropy.time import Time
-from autoregistry import Registry
 from priwo import readfil, readhdr, writefil
 from rich.console import Console
 from rich.table import Table
@@ -108,11 +107,11 @@ class Dedispersed:
                 px.format(yticklabels=[], xlabel=r"$\Delta t$ (ms)")
 
         if ax is None:
-            fig = getattr(uplt, "figure")(width=3.5, height=3.5)
+            fig = uplt.figure(width=3.5, height=3.5)
             ax = cast(Axes, fig.subplot())
             plotter(ax)
             if show:
-                getattr(uplt, "show")()
+                uplt.show()
             if save:
                 if not isinstance(save, str | Path):
                     save = "dedispersed.png"
@@ -196,11 +195,11 @@ class DMTransform:
             ax.format(ylabel=r"DM (pc cm$^{-3}$)", xlabel=r"$\Delta t$ (ms)")
 
         if ax is None:
-            fig = getattr(uplt, "figure")(width=3.5, height=3.5)
+            fig = uplt.figure(width=3.5, height=3.5)
             ax = cast(Axes, fig.subplot())
             plotter(ax)
             if show:
-                getattr(uplt, "show")()
+                uplt.show()
             if save:
                 if not isinstance(save, str | Path):
                     save = "dmtransform.png"
@@ -372,12 +371,12 @@ class Slice:
             ax.format(ylabel=r"$\nu$ (MHz)", xlabel=r"$\Delta t$ (ms)")
 
         if ax is None:
-            fig = getattr(uplt, "figure")(width=3.5, height=3.5)
+            fig = uplt.figure(width=3.5, height=3.5)
             ax = cast(Axes, fig.subplot())
             plotter(ax)
             ax.format(suptitle=str(self.fn.name))
             if show:
-                getattr(uplt, "show")()
+                uplt.show()
             if save:
                 if not isinstance(save, str | Path):
                     save = self.fn.with_suffix(".png")
@@ -492,7 +491,7 @@ class Candy:
             gs = uplt.GridSpec(nrows=nrows, ncols=ncols)
 
             width, height = 2.5 * ncols, 3.0 * nrows
-            fig = getattr(uplt, "figure")(width=width, height=height, share=False)
+            fig = uplt.figure(width=width, height=height, share=False)
 
             if showdd:
                 axtop = fig.subplot(gs[0, 0:2])
@@ -600,7 +599,7 @@ class Candy:
                     fig.suptitle("\n".join(titleparts))
 
             if show:
-                getattr(uplt, "show")()
+                uplt.show()
             if save:
                 if not isinstance(save, str | Path):
                     save = f"{self.id}.png"
@@ -608,24 +607,19 @@ class Candy:
             uplt.close(fig)
 
 
-readers = Registry(prefix="read")
-
-
-@readers
 def readpandas(df: pd.DataFrame) -> list[Candy]:
     return [
         Candy(
-            dm=float(row["dm"]),
-            t0=float(row["t0"]),
-            snr=float(row["snr"]),
-            wbin=int(row["wbin"]),
+            dm=float(np.asarray(row["dm"])),
+            t0=float(np.asarray(row["t0"])),
+            snr=float(np.asarray(row["snr"])),
+            wbin=int(np.asarray(row["wbin"])),
             extras={"datafile": str(fn)} if not pd.isnull(fn := row["fn"]) else {},  # type: ignore
         )
         for _, row in df.iterrows()
     ]
 
 
-@readers
 def readyour(fn: str | Path) -> list[Candy]:
     return [
         Candy(
@@ -639,7 +633,6 @@ def readyour(fn: str | Path) -> list[Candy]:
     ]
 
 
-@readers
 def readpresto(fn: str | Path) -> list[Candy]:
     return [
         Candy(
@@ -652,7 +645,6 @@ def readpresto(fn: str | Path) -> list[Candy]:
     ]
 
 
-@readers
 def readastroacc(fn: str | Path) -> list[Candy]:
     return [
         Candy(
@@ -665,7 +657,6 @@ def readastroacc(fn: str | Path) -> list[Candy]:
     ]
 
 
-@readers
 def readtransientx(fn: str | Path) -> list[Candy]:
     items = []
     for _, row in pd.read_csv(
@@ -686,36 +677,28 @@ def readtransientx(fn: str | Path) -> list[Candy]:
         ],
     ).iterrows():
         t0 = float(row["stime"])
-        try:
-            hdr = readhdr(row["file"])
-            t0 = t0 - hdr["mjd"]
-            wbin = int(float(row["width"]) / readhdr(row["file"])["dt"])
-            items.append(
-                Candy(
-                    t0=t0,
-                    wbin=wbin,
-                    dm=float(row["dm"]),
-                    snr=float(row["snr"]),
-                    extras={"datafile": str(row["file"])},
-                )
+        hdr = readhdr(row["file"])
+        t0 = t0 - hdr["mjd"]
+        wbin = int(float(row["width"]) / readhdr(row["file"])["dt"])
+        items.append(
+            Candy(
+                t0=t0,
+                wbin=wbin,
+                dm=float(row["dm"]),
+                snr=float(row["snr"]),
+                extras={"datafile": str(row["file"])},
             )
-        except Exception:
-            pass
+        )
     if len(items) > 0:
         return items
     else:
         raise CandiesError("DATAFILE NOT FOUND. ABORT.")
 
 
-@readers
 def readh5(fn: list[str | Path]) -> list[Candy]:
     return [Candy.load(_) for _ in fn]
 
 
-writers = Registry(prefix="write")
-
-
-@writers
 def writepandas(items: list[Candy]) -> pd.DataFrame:
     return pd.DataFrame(
         [
@@ -733,7 +716,6 @@ def writepandas(items: list[Candy]) -> pd.DataFrame:
     )
 
 
-@writers
 def writeyour(items: list[Candy], fn: str | Path) -> None:
     pd.DataFrame(
         [
@@ -754,7 +736,6 @@ def writeyour(items: list[Candy], fn: str | Path) -> None:
     ).to_csv(fn, index=False)
 
 
-@writers
 def writeh5(items: list[Candy], fn: str | Path | None = None) -> None:
     for ix, candy in enumerate(items):
         candy.save(fn=None if fn is None else f"{Path(fn).with_suffix('')}{ix}.h5")
@@ -781,48 +762,38 @@ class Candies(MutableSequence):
 
     @property
     def pandas(self) -> pd.DataFrame:
-        return writers["pandas"](self.items)
+        return writepandas(self.items)
 
     @classmethod
     def load(cls, x) -> Self:
         if isinstance(x, str | Path):
             return cls(
-                items=readers[
-                    (
-                        {
-                            ".csv": "your",
-                            ".dat": "astroacc",
-                            ".json": "transientx",
-                            ".singlepulse": "presto",
-                        }[Path(x).suffix]
-                    )
-                ](x)
+                items={
+                    ".csv": readyour,
+                    ".dat": readastroacc,
+                    ".json": readtransientx,
+                    ".singlepulse": readpresto,
+                }[Path(x).suffix](x)
             )
         elif isinstance(x, list):
             if all(isinstance(_, str | Path) for _ in x):
-                return cls(items=readers["h5"](x))
+                return cls(items=readh5(x))
         elif isinstance(x, pd.DataFrame):
-            return cls(items=readers["pandas"](x))
+            return cls(items=readpandas(x))
         raise CandiesError("INVALID INPUT FORMAT. ABORT.")
 
     def save(self, x) -> None:
         if isinstance(x, str | Path):
-            writers[
-                (
-                    {
-                        ".h5": "h5",
-                        ".csv": "your",
-                        ".dat": "astroacc",
-                        ".json": "transientx",
-                        ".singlepulse": "presto",
-                    }[Path(x).suffix]
-                )
-            ](self.items, x)
+            {
+                ".h5": writeh5,
+                ".csv": writeyour,
+                ".singlepulse": "presto",
+            }[Path(x).suffix](self.items, x)
         elif isinstance(x, list) and all(isinstance(_, str | Path) for _ in x):
             for candy, fn in zip(self.items, x):
                 candy.save(fn=fn)
         elif x is None:
-            writers["h5"](self.items)
+            writeh5(self.items)
         else:
             raise CandiesError("INVALID OUTPUT FORMAT. ABORT.")
 
@@ -852,10 +823,10 @@ class Candies(MutableSequence):
 
 
 __all__ = [
-    "Slice",
-    "Candy",
     "Candies",
-    "Dedispersed",
-    "DMTransform",
     "CandiesError",
+    "Candy",
+    "DMTransform",
+    "Dedispersed",
+    "Slice",
 ]

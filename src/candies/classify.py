@@ -7,6 +7,7 @@ from typing import Literal
 import numpy as np
 import onnxruntime as ort
 import requests
+from requests.exceptions import RequestException
 
 from candies.base import Candies, CandiesError, Candy
 from candies.logging import log
@@ -117,10 +118,10 @@ def loadmodel(ix: str) -> Path:
             modelpath.unlink()
             raise CandiesError(f"FAILED TO VERIFY HASH FOR MODEL {ix}. ABORT.")
         return modelpath
-    except Exception as e:
+    except RequestException as ex:
         if modelpath.exists():
             modelpath.unlink()
-        raise CandiesError(f"FAILED TO DOWNLOAD MODEL {ix}: {str(e)}. ABORT.")
+        raise CandiesError(f"FAILED TO DOWNLOAD MODEL {ix}: {ex!r}. ABORT.")
 
 
 def batchify(candies: Candies, batchsize: int = 8) -> Generator:

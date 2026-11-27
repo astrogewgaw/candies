@@ -49,4 +49,4 @@ class LiveInterface(Interface, suffix="Live"):
         pass
 
 
-__all__ = ["Interface", "FileInterface", "LiveInterface"]
+__all__ = ["FileInterface", "Interface", "LiveInterface"]

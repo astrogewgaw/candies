@@ -83,8 +83,7 @@ class SIGPROCFile(FileInterface):
         NR = Ncount = Nend - Nbeg
         if (candy.wbin > 2) and (NR // (candy.wbin // 2) < 256):
             NR = 256 * candy.wbin // 2
-        if NR < 256:
-            NR = 256
+        NR = max(NR, 256)
         N0 = Noff - (NR - Ncount) // 2
 
         with open(self.fn, mode="rb") as f:
@@ -170,9 +169,9 @@ class SIGPROCFile(FileInterface):
 
         hdr = dict(self.extras)
         if (mjd := hdr.get("mjd", None)) is not None:
-            hdr["begmjd"] = mjd + (tbeg * getattr(uzi, "s")).to("day").value
-            hdr["endmjd"] = mjd + (tend * getattr(uzi, "s")).to("day").value
-            hdr["mjd"] = mjd + (candy.t0 * getattr(uzi, "s")).to("day").value
+            hdr["begmjd"] = mjd + (tbeg * uzi.s).to("day").value  # type: ignore
+            hdr["endmjd"] = mjd + (tend * uzi.s).to("day").value  # type: ignore
+            hdr["mjd"] = mjd + (candy.t0 * uzi.s).to("day").value  # type: ignore
 
         sliced = Slice(
             nf=nf,

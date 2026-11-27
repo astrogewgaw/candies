@@ -11,7 +11,7 @@ InterfaceOptions = Literal["gmrt", "sigproc"]
 def store(
     candidates: list[ExistingFile],
     datafile: ExistingFile | None = None,
-    storeto: ExistingDirectory = Path.cwd(),
+    storeto: ExistingDirectory | None = None,
     interface: Annotated[InterfaceOptions, Parameter(alias="-i")] = "sigproc",
     storeformat: Annotated[StoreFormats, Parameter(name=["-fmt", "--format"])] = "fil",
 ):
@@ -19,6 +19,9 @@ def store(
 
     from candies.base import Candies, CandiesError
     from candies.interfaces import FileInterface
+
+    if storeto is None:
+        storeto = Path.cwd()
 
     candies = Candies.load(candidates)
 
@@ -33,8 +36,10 @@ def store(
                 description="Storing...",
                 sequence=Candies.load(group),
             ):
-                candy = FileInterface[interface].load(fn=fn).slice(candy)
-                candy.sliced.store(storeto / f"{candy.id}.highres.{storeformat}")
+                candy = FileInterface[interface].load(fn=str(fn)).slice(candy)
+                sliced = candy.sliced
+                if sliced is not None:
+                    sliced.store(storeto / f"{candy.id}.highres.{storeformat}")
         except KeyError:
             raise CandiesError("INVALID INTERFACE. ABORT.")
 

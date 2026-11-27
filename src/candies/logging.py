@@ -8,7 +8,7 @@ import structlog
 
 def isipython() -> bool:
     try:
-        __IPYTHON__  # type: ignore
+        _ = __IPYTHON__  # type: ignore
         return True
     except NameError:
         return False

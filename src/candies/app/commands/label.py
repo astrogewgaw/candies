@@ -12,13 +12,16 @@ def label(
     candidates: list[ExistingFile],
     model: Annotated[ModelOptions, Parameter(alias="-m")] = "a",
     batchsize: Annotated[PositiveInt, Parameter(alias="-b")] = 8,
-    out: Annotated[ExistingDirectory, Parameter(alias="-o")] = Path.cwd(),
+    out: Annotated[ExistingDirectory, Parameter(alias="-o")] | None = None,
     gpuid: Annotated[int, Parameter(alias="-g", validator=Number(gte=-1))] = -1,
 ):
     from rich.progress import track
 
     from candies.base import Candies
     from candies.classify import classify
+
+    if out is None:
+        out = Path.cwd()
 
     for candy in track(
         classify(

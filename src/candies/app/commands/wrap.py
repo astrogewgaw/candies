@@ -18,7 +18,7 @@ def wrap(
     storebursts: Annotated[bool, Parameter(alias="-s")] = False,
     wrapsize: Annotated[PositiveInt, Parameter(alias="-w")] = 8,
     batchsize: Annotated[PositiveInt, Parameter(alias="-b")] = 100,
-    out: Annotated[ExistingDirectory, Parameter(alias="-o")] = Path.cwd(),
+    out: Annotated[ExistingDirectory, Parameter(alias="-o")] | None = None,
     storeformat: Annotated[StoreFormats, Parameter(alias="-sfmt")] = "fil",
     interface: Annotated[InterfaceOptions, Parameter(alias="-i")] = "sigproc",
     njobs: Annotated[int, Parameter(alias="-n", validator=Number(gte=-1))] = 1,
@@ -30,6 +30,9 @@ def wrap(
     from candies.classify import classify
     from candies.featurize import featurize
     from candies.interfaces import FileInterface
+
+    if out is None:
+        out = Path.cwd()
 
     df = Candies.load(candidates).pandas
     if datafile is not None:
@@ -46,7 +49,7 @@ def wrap(
                         gpuid=gpuid,
                         store=storebursts,
                         candies=Candies.load(batch),
-                        interface=FileInterface[interface].load(fn=fn),
+                        interface=FileInterface[interface].load(fn=str(fn)),
                     )
                 )
         except KeyError:

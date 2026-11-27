@@ -10,7 +10,7 @@ if OptDeps.SHAZAM.installed:
     import pytz
     from astropy.coordinates import TETE, SkyCoord
     from astropy.time import Time
-    from shazam.core import FRBRing
+    from shazam.core import FRBRing  # type: ignore
     from typing_extensions import Self
 
     from candies.base import CandiesError, Candy, Slice
@@ -56,17 +56,17 @@ if OptDeps.SHAZAM.installed:
                         beam=candy.beam % ring.nbeamspernode,
                     )
                 )
-            except Exception as ex:
+            except RuntimeError as ex:
                 raise CandiesError(f"COULD NOT FETCH DATA: {ex!r}. ABORT.")
             data = np.ascontiguousarray(data.T)
             nf, nt = data.shape
 
             hdr = dict(self.extras)
-            hdr["begmjd"] = hdr["mjd"] + (tbeg * getattr(uzi, "s")).to("day").value
-            hdr["endmjd"] = hdr["mjd"] + (tend * getattr(uzi, "s")).to("day").value
-            hdr["mjd"] = hdr["mjd"] + (candy.t0 * getattr(uzi, "s")).to("day").value
+            hdr["begmjd"] = hdr["mjd"] + (tbeg * uzi.s).to("day").value  # type: ignore
+            hdr["endmjd"] = hdr["mjd"] + (tend * uzi.s).to("day").value  # type: ignore
+            hdr["mjd"] = hdr["mjd"] + (candy.t0 * uzi.s).to("day").value  # type: ignore
 
-            radians = getattr(uzi, "rad")
+            radians = uzi.rad
             ra = ring.beamras[candy.beam % ring.nbeamspernode]
             dec = ring.beamdecs[candy.beam % ring.nbeamspernode]
             coords = SkyCoord(
@@ -74,8 +74,8 @@ if OptDeps.SHAZAM.installed:
                 dec * radians,
                 frame=TETE(obstime=Time(hdr["mjd"], format="mjd")),
             ).transform_to("icrs")
-            rah, ram, ras = getattr(coords.ra, "hms")
-            decd, decm, decs = getattr(coords.dec, "dms")
+            rah, ram, ras = coords.ra.hms  # type: ignore
+            decd, decm, decs = coords.dec.dms  # type: ignore
             hdr["raj2000"] = f"{rah}h{ram}m{ras}s"
             hdr["decj2000"] = f"{decd}d{decm}m{decs}s"
 

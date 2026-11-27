@@ -15,7 +15,7 @@ def make(
     zoom: Annotated[bool, Parameter(alias="-z")] = True,
     storebursts: Annotated[bool, Parameter(alias="-s")] = False,
     batchsize: Annotated[PositiveInt, Parameter(alias="-b")] = 100,
-    out: Annotated[ExistingDirectory, Parameter(alias="-o")] = Path.cwd(),
+    out: Annotated[ExistingDirectory, Parameter(alias="-o")] | None = None,
     storeformat: Annotated[StoreFormats, Parameter(alias="-sfmt")] = "fil",
     interface: Annotated[InterfaceOptions, Parameter(alias="-i")] = "sigproc",
     njobs: Annotated[int, Parameter(alias="-n", validator=Number(gte=-1))] = 1,
@@ -26,6 +26,9 @@ def make(
     from candies.base import Candies, CandiesError
     from candies.featurize import featurize
     from candies.interfaces import FileInterface
+
+    if out is None:
+        out = Path.cwd()
 
     df = Candies.load(candidates).pandas
     if datafile is not None:
@@ -42,7 +45,7 @@ def make(
                         gpuid=gpuid,
                         store=storebursts,
                         candies=Candies.load(batch),
-                        interface=FileInterface[interface].load(fn=fn),
+                        interface=FileInterface[interface].load(fn=str(fn)),
                     )
                 )
         except KeyError:

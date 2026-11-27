@@ -8,11 +8,14 @@ def plot(
     save: bool = True,
     show: bool = False,
     dpi: NonNegativeInt = 96,
-    saveto: ExistingDirectory = Path.cwd(),
+    saveto: ExistingDirectory | None = None,
 ):
     from rich.progress import track
 
     from candies.base import Candies
+
+    if saveto is None:
+        saveto = Path.cwd()
 
     if not show:
         import matplotlib

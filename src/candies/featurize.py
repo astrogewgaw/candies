@@ -169,8 +169,8 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
     def __call__(self) -> Candy | None:
         try:
             self.candy = self.run()
-        except Exception as ex:
-            log.error(f"Featurization failed for {self.candy.id}. ERROR: {str(ex)}.")
+        except Exception as ex:  # noqa: BLE001
+            log.error(f"Featurization failed for {self.candy.id}. ERROR: {ex!r}.")
             return None
         else:
             log.info(f"Featurization succeeded for {self.candy.id}.")
@@ -305,23 +305,39 @@ class GPUFeaturizer(Featurizer):
         datadevice = cuda.to_device(self.data, stream=stream)
         allshiftsdevice = cuda.to_device(self.allshifts, stream=stream)
         ddcropped = cuda.device_array(
-            (256, 256), order="C", stream=stream, dtype=np.float32
-        )  # type: ignore
+            (256, 256),
+            order="C",
+            stream=stream,
+            dtype=np.float32,  # type: ignore
+        )
         dmtcropped = cuda.device_array(
-            (256, 256), order="C", stream=stream, dtype=np.float32
-        )  # type: ignore
+            (256, 256),
+            order="C",
+            stream=stream,
+            dtype=np.float32,  # type: ignore
+        )
         dddevice = cuda.device_array(
-            (self.nfred, self.ntred), order="C", stream=stream, dtype=np.float32
-        )  # type: ignore
+            (self.nfred, self.ntred),
+            order="C",
+            stream=stream,
+            dtype=np.float32,  # type: ignore
+        )
         dmtdevice = cuda.device_array(
-            (self.ndms, self.ntred), order="C", stream=stream, dtype=np.float32
-        )  # type: ignore
+            (self.ndms, self.ntred),
+            order="C",
+            stream=stream,
+            dtype=np.float32,  # type: ignore
+        )
 
         threads = (32, 32)
         blocks = (math.ceil(self.nf / threads[0]), math.ceil(self.nt / threads[1]))
-        calcdd[blocks, threads, stream](
-            dddevice, datadevice, shiftsdevice, self.td, self.fd
-        )  # type: ignore
+        calcdd[blocks, threads, stream](  # type: ignore
+            dddevice,
+            datadevice,
+            shiftsdevice,
+            self.td,
+            self.fd,
+        )
 
         threads = (32, 32)
         blocks = (
@@ -343,13 +359,20 @@ class GPUFeaturizer(Featurizer):
 
         threads = (32, 32)
         blocks = (math.ceil(self.nt / threads[0]), math.ceil(self.ndms / threads[1]))
-        calcdmt[blocks, threads, stream](
-            dmtdevice, datadevice, allshiftsdevice, self.td
-        )  # type: ignore
+        calcdmt[blocks, threads, stream](  # type: ignore
+            dmtdevice,
+            datadevice,
+            allshiftsdevice,
+            self.td,
+        )
 
         threads = (32, 32)
         blocks = (math.ceil(self.ndms / threads[0]), math.ceil(self.ntred / threads[1]))
-        crop[blocks, threads, stream](dmtcropped, dmtdevice, self.ntred // 2 - 128)  # type: ignore
+        crop[blocks, threads, stream](  # type: ignore
+            dmtcropped,
+            dmtdevice,
+            self.ntred // 2 - 128,
+        )
 
         self.candy.dmtransform = DMTransform(
             nt=256,
@@ -405,8 +428,8 @@ def featurize(
 
 
 __all__ = [
-    "featurize",
-    "Featurizer",
     "CPUFeaturizer",
+    "Featurizer",
     "GPUFeaturizer",
+    "featurize",
 ]
