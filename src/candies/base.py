@@ -818,12 +818,13 @@ class Candies(MutableSequence):
                     }[Path(x).suffix]
                 )
             ](self.items, x)
-        elif isinstance(x, list):
-            if all(isinstance(_, str | Path) for _ in x):
-                writers["h5"](self.items, x)
+        elif isinstance(x, list) and all(isinstance(_, str | Path) for _ in x):
+            for candy, fn in zip(self.items, x):
+                candy.save(fn=fn)
         elif x is None:
             writers["h5"](self.items)
-        raise CandiesError("INVALID OUTPUT FORMAT. ABORT.")
+        else:
+            raise CandiesError("INVALID OUTPUT FORMAT. ABORT.")
 
     def show(self):
         console = Console()

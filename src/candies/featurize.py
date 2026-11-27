@@ -166,13 +166,15 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
     def run(self) -> Candy:
         pass
 
-    def __call__(self) -> Candy:
+    def __call__(self) -> Candy | None:
         try:
             self.candy = self.run()
         except Exception as ex:
             log.error(f"Featurization failed for {self.candy.id}. ERROR: {str(ex)}.")
-        log.info(f"Featurization succeeded for {self.candy.id}.")
-        return self.candy
+            return None
+        else:
+            log.info(f"Featurization succeeded for {self.candy.id}.")
+            return self.candy
 
 
 @dataclass
@@ -380,8 +382,9 @@ def featurize(
     return Candies(
         items=cast(
             list[Candy],
-            list(
-                Parallel(n_jobs=njobs)(
+            [
+                candy
+                for candy in Parallel(n_jobs=njobs)(
                     delayed(_)()
                     for _ in [
                         Featurizer["CPU" if gpuid < 0 else "GPU"](
@@ -395,7 +398,8 @@ def featurize(
                         for candy in candies
                     ]
                 )
-            ),
+                if candy is not None
+            ],
         )
     )
 

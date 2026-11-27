@@ -168,7 +168,7 @@ class SIGPROCFile(FileInterface):
             tbeg = N0 * self.dt
             tend = tbeg + (NR * self.dt)
 
-        hdr = self.extras
+        hdr = dict(self.extras)
         if (mjd := hdr.get("mjd", None)) is not None:
             hdr["begmjd"] = mjd + (tbeg * getattr(uzi, "s")).to("day").value
             hdr["endmjd"] = mjd + (tend * getattr(uzi, "s")).to("day").value

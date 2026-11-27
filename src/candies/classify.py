@@ -147,10 +147,11 @@ def classify(
         candies = Candies(items=[candies])
     providers = []
     available_providers = ort.get_available_providers()
-    if "CUDAExecutionProvider" in available_providers:
-        providers.append(("CUDAExecutionProvider", {"device_id": f"{gpuid}"}))
-    elif "ROCMExecutionProvider" in available_providers:
-        providers.append(("ROCMExecutionProvider", {"device_id": f"{gpuid}"}))
+    if gpuid >= 0:
+        if "CUDAExecutionProvider" in available_providers:
+            providers.append(("CUDAExecutionProvider", {"device_id": f"{gpuid}"}))
+        elif "ROCMExecutionProvider" in available_providers:
+            providers.append(("ROCMExecutionProvider", {"device_id": f"{gpuid}"}))
     providers.append("CPUExecutionProvider")
 
     modeldir = onnxdir()

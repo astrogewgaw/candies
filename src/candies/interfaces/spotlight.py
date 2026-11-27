@@ -57,11 +57,11 @@ if OptDeps.SHAZAM.installed:
                     )
                 )
             except Exception as ex:
-                raise CandiesError(f"COULD NOT FETCH DATA: {ex:r}. ABORT.")
+                raise CandiesError(f"COULD NOT FETCH DATA: {ex!r}. ABORT.")
             data = np.ascontiguousarray(data.T)
             nf, nt = data.shape
 
-            hdr = self.extras
+            hdr = dict(self.extras)
             hdr["begmjd"] = hdr["mjd"] + (tbeg * getattr(uzi, "s")).to("day").value
             hdr["endmjd"] = hdr["mjd"] + (tend * getattr(uzi, "s")).to("day").value
             hdr["mjd"] = hdr["mjd"] + (candy.t0 * getattr(uzi, "s")).to("day").value

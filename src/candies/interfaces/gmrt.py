@@ -75,6 +75,7 @@ class GMRTFile(FileInterface):
             hdr["bw"] = hdr["nf"] * hdr["df"]
             hdr["fh"] = hdr["fl"] + hdr["bw"] - (0.5 * hdr["df"])
 
+        hdr["nt"] = fn.stat().st_size // (hdr["nf"] * hdr["nbits"] // 8)
         hdr["datafile"] = str(fn)
         return cls(
             fn=fn,
@@ -161,7 +162,9 @@ class GMRTFile(FileInterface):
                         .T
                     )
                     medians = np.median(tempdata, axis=1)
-                    data = np.ones_like((self.nf, NR)) * medians[:, None]
+                    data = (
+                        np.ones_like(tempdata, shape=(self.nf, NR)) * medians[:, None]
+                    )
                     data[:, -N0 : -N0 + self.nt] = tempdata
             # CASE 3: If there is enough data in the beginning, but
             # not enough in the end. In this case, we just need to pad
@@ -184,7 +187,7 @@ class GMRTFile(FileInterface):
             tbeg = N0 * self.dt
             tend = tbeg + (NR * self.dt)
 
-        hdr = self.extras
+        hdr = dict(self.extras)
         if (mjd := hdr.get("mjd", None)) is not None:
             hdr["begmjd"] = mjd + (tbeg * getattr(uzi, "s")).to("day").value
             hdr["endmjd"] = mjd + (tend * getattr(uzi, "s")).to("day").value

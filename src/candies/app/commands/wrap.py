@@ -45,7 +45,7 @@ def wrap(
                         njobs=njobs,
                         gpuid=gpuid,
                         store=storebursts,
-                        candies=Candies.load(group),
+                        candies=Candies.load(batch),
                         interface=FileInterface[interface].load(fn=fn),
                     )
                 )
