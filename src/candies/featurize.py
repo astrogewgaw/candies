@@ -123,18 +123,27 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
     def ddm(self) -> float:
         return (self.hidm - self.lodm) / (self.ndms - 1)
 
+    # The shifts are truncated to integers, so a last-bit change in their
+    # arithmetic moves some of them by a sample. They are therefore computed in
+    # float64 using only +, -, * and /, which IEEE 754 rounds correctly on every
+    # CPU. (`x**-2` goes through `power`, whose SIMD implementations can differ
+    # in the last bit between CPUs.)
+
     @property
     def dms(self) -> np.ndarray:
-        return np.linspace(self.lodm, self.hidm, self.ndms, dtype=np.float32)
+        return np.linspace(self.lodm, self.hidm, self.ndms, dtype=np.float64)
 
     @property
     def freqs(self) -> np.ndarray:
-        return np.linspace(self.fh, self.fl, self.nf, dtype=np.float32)
+        return np.linspace(self.fh, self.fl, self.nf, dtype=np.float64)
 
     @property
     def perdmshifts(self) -> np.ndarray:
-        return (4.1488064239e3 * (self.freqs**-2 - self.fh**-2) / self.dt).astype(
-            np.float32
+        fh = float(self.fh)
+        return (
+            4.1488064239e3
+            * (1.0 / (self.freqs * self.freqs) - 1.0 / (fh * fh))
+            / self.dt
         )
 
     @property

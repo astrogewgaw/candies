@@ -119,6 +119,11 @@ These open questions block some of the fixes below. Record each answer here, the
   `cuda.device_array` returns uninitialised memory, like `np.empty`, but `calcdd` / `calcdmt` accumulate into it with `atomic.add`. The `cuda.close()` after every candidate probably hid this, because fresh contexts tend to hand back zeroed memory.
   *Fixed:* the outputs were first zeroed by a kernel. The kernels have since been rewritten to use one thread per output pixel, with no atomics, so every output is written exactly once. The context is now kept alive between candidates.
 
+- [x] **The DM transform depends on the CPU.**
+  `featurize.py` (`perdmshifts` / `allshifts`)
+  The shifts were computed in float32 with `freqs**-2`. NumPy's SIMD `power` can round the last bit differently on different CPUs, and truncating to integers turns that into one-sample shifts in a few (DM, channel) pairs. `test_featurize::test_cpu` therefore passed or failed depending on which GitHub runner it got, with the same package versions (PR #10).
+  *Fixed:* the shifts are now computed in float64 using only `+ - * /`, which IEEE 754 rounds the same way everywhere. `tests/data/test.h5` was regenerated on 2026-12-01. `data_freq_time` and all attributes are identical. `data_dm_time` changed in 20 of 256 DM rows, by at most 0.0198, with correlation 0.99999997. `test_classify` still gives a probability of 0.997.
+
 ## Medium priority: wrong metadata and silent misbehaviour
 
 - [x] **`Slice.load` (`.h5`) reads `nbits` from `nt`.**
