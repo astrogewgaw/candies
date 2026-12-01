@@ -65,7 +65,7 @@ Each command module imports its heavy dependencies **inside the function body**.
   - `SPOTLIGHTLive` is a `LiveInterface` that reads from the SPOTLIGHT ring buffer. It is only importable when the optional `shazam` package is installed; see `OptDeps` in `__init__.py`.
   - Each interface's `slice(candy)` attaches a `Slice` to the candy and merges the header into `candy.extras`. Windows that run past the file edges are padded with per-channel medians.
 - **`featurize.py`**: `Featurizer` is an autoregistry dataclass with two implementations. `CPUFeaturizer` uses numba `@njit` kernels. `GPUFeaturizer` uses numba CUDA kernels with atomics.
-  - Both downsample in frequency to 256 channels (`fd = nf // 256`) and in time by `td = max(1, wbin // 2)`. They then crop the central 256 samples and apply `znorm`: detrend, subtract the median, divide by the standard deviation.
+  - Both downsample in frequency to 256 channels (`fd = nf // 256`) and in time by `td = max(1, wbin // 2)`. The kernels compute only the central 256 output samples, then apply `znorm`: detrend, subtract the median, and divide by the standard deviation, in float64, returning float32.
   - With `zoom=True`, the DM range is `dm ± deltadm`, where `deltadm` is derived from the S/N-loss criterion (`snratio`). Otherwise the range is `0..2·dm`.
   - `featurize()` fans out over candidates with joblib.
   - The dispersion constant is `4.1488064239e3` (MHz² s). Frequencies always run from `fh` down to `fl`.
