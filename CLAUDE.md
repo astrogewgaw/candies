@@ -22,7 +22,16 @@ just clean            # remove build/cache dirs (uses `fd`)
 pytest                # run all tests
 pytest tests/test_featurize.py::test_cpu   # single test
 CANDIES_DEBUG=1 candies ...                # enable DEBUG-level logging
+just bench            # asv run HEAD^!  (benchmarks in benchmarks/, config in asv.conf.json)
+just bench-compare    # asv continuous dev HEAD
+asv run --python=same --quick              # fast check against the current env
 ```
+
+asv keeps its environments and results in `.asv/` (git-ignored). Benchmarks only use the public API (`Featurizer[...]`, `znorm`), so they run on old commits too. GPU benchmarks are skipped when CUDA is unavailable.
+
+CI (`.github/workflows/`), CPU-only for now:
+- `tests.yml` runs `pytest` on every push and PR.
+- `benchmarks.yml` runs asv on every pushed commit. It stores the results on the `asv-results` branch, and GitHub Pages serves the HTML report from that branch's `docs/` folder. On PRs into `dev`, it posts an informational `asv continuous` comparison to the job summary.
 
 The version comes from git tags via `setuptools_scm`, which writes `src/candies/_version.py`. Do not edit that file.
 
@@ -56,7 +65,7 @@ Each command module imports its heavy dependencies **inside the function body**.
   - `SPOTLIGHTLive` is a `LiveInterface` that reads from the SPOTLIGHT ring buffer. It is only importable when the optional `shazam` package is installed; see `OptDeps` in `__init__.py`.
   - Each interface's `slice(candy)` attaches a `Slice` to the candy and merges the header into `candy.extras`. Windows that run past the file edges are padded with per-channel medians.
 - **`featurize.py`**: `Featurizer` is an autoregistry dataclass with two implementations. `CPUFeaturizer` uses numba `@njit` kernels. `GPUFeaturizer` uses numba CUDA kernels with atomics.
-  - Both downsample in frequency to 256 channels (`fd = nf // 256`) and in time by `td = max(1, wbin // 2)`. They then crop the central 256 samples and apply `znorm`: detrend, subtract the median, divide by the standard deviation.
+  - Both downsample in frequency to 256 channels (`fd = nf // 256`) and in time by `td = max(1, wbin // 2)`. The kernels compute only the central 256 output samples, then apply `znorm`: detrend, subtract the median, and divide by the standard deviation, in float64, returning float32.
   - With `zoom=True`, the DM range is `dm ± deltadm`, where `deltadm` is derived from the S/N-loss criterion (`snratio`). Otherwise the range is `0..2·dm`.
   - `featurize()` fans out over candidates with joblib.
   - The dispersion constant is `4.1488064239e3` (MHz² s). Frequencies always run from `fh` down to `fl`.
@@ -70,7 +79,7 @@ Each command module imports its heavy dependencies **inside the function body**.
 - Dataclasses and `autoregistry` registries are used throughout. Prefer adding a registered subclass or function over adding `if/elif` dispatch.
 - Commit messages use gitmoji prefixes (e.g. `🐛`, `✨`, `♻️`, `🎨`, `⚡`).
 - The 256×256 feature shape is required by the ONNX models. Do not change it.
-- Tests compare featurizer output to reference data in `tests/data/test.h5` (features) and `tests/data/test.highres.h5` (raw slice). Any change to the slicing, downsampling or normalisation maths must keep `test_featurize` passing, or the reference must be regenerated deliberately. To regenerate `test.h5`, build the candy exactly as `test_featurize` does (same `Slice`, `wbin`, `dm`, `snr` and `t0`), run `Featurizer["CPU"]`, and call `candy.save(fn="tests/data/test.h5")`. Diff it against the old file before committing. The DMT is sensitive to the NumPy/numba version, because `allshifts` truncates float shifts to integers.
+- Tests compare featurizer output to reference data in `tests/data/test.h5` (features) and `tests/data/test.highres.h5` (raw slice). Any change to the slicing, downsampling or normalisation maths must keep `test_featurize` passing, or the reference must be regenerated deliberately. To regenerate `test.h5`, build the candy exactly as `test_featurize` does (same `Slice`, `wbin`, `dm`, `snr` and `t0`), run `Featurizer["CPU"]`, and call `candy.save(fn="tests/data/test.h5")`. Diff it against the old file before committing. The DMT is sensitive to the shift arithmetic, because `allshifts` truncates float shifts to integers. Keep `perdmshifts`/`allshifts` in float64 using only `+ - * /` (no `**`), so the results are the same on every CPU. `znorm` computes in float64 for the same reason: its LAPACK call (`detrend`) gives CPU-dependent float32 noise. To check a change, run the test with `OPENBLAS_CORETYPE` set to e.g. `Haswell`, `Zen` or `Prescott`.
 
 ## Known pitfalls
 
