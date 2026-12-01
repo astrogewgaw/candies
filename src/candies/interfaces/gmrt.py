@@ -75,7 +75,7 @@ class GMRTFile(FileInterface):
             hdr["bw"] = hdr["nf"] * hdr["df"]
             hdr["fh"] = hdr["fl"] + hdr["bw"] - (0.5 * hdr["df"])
 
-        hdr["nt"] = fn.stat().st_size // (hdr["nf"] * hdr["nbits"] // 8)
+        hdr["nt"] = fn.stat().st_size // hdr["nf"] // (hdr["nbits"] // 8)
         hdr["datafile"] = str(fn)
         return cls(
             fn=fn,
@@ -117,8 +117,8 @@ class GMRTFile(FileInterface):
                     np.frombuffer(
                         mm,
                         dtype=dtype,
-                        count=NR * self.nf,
-                        offset=N0 * self.nf,
+                        count=(NR * self.nf),
+                        offset=(N0 * self.nf) * (self.nbits // 8),
                     )
                     .reshape(-1, self.nf)
                     .T
@@ -173,8 +173,8 @@ class GMRTFile(FileInterface):
                     np.frombuffer(
                         mm,
                         dtype=dtype,
-                        offset=N0 * self.nf,
                         count=(self.nt - N0) * self.nf,
+                        offset=(N0 * self.nf) * (self.nbits // 8),
                     )
                     .reshape(-1, self.nf)
                     .T

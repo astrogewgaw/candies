@@ -25,7 +25,7 @@ class SIGPROCFile(FileInterface):
         nf = hdr["nchans"]
         nskip = hdr["size"]
         nbits = hdr["nbits"]
-        nt = int(int(fn.stat().st_size - nskip) / nf)
+        nt = int(fn.stat().st_size - nskip) // nf // (nbits // 8)
 
         if df < 0:
             df = abs(df)
@@ -101,7 +101,7 @@ class SIGPROCFile(FileInterface):
                         mm,
                         dtype=dtype,
                         count=NR * self.nf,
-                        offset=N0 * self.nf + self.nskip,
+                        offset=(N0 * self.nf * (self.nbits // 8)) + self.nskip,
                     )
                     .reshape(-1, self.nf)
                     .T
@@ -155,7 +155,7 @@ class SIGPROCFile(FileInterface):
                         mm,
                         dtype=dtype,
                         count=(self.nt - N0) * self.nf,
-                        offset=N0 * self.nf + self.nskip,
+                        offset=(N0 * self.nf * (self.nbits // 8)) + self.nskip,
                     )
                     .reshape(-1, self.nf)
                     .T

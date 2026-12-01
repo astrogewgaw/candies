@@ -40,20 +40,21 @@ def wrap(
 
     for fn, group in df.groupby("fn"):
         try:
-            made = []
-            for _, batch in group.groupby(np.arange(len(group)) // batchsize):
-                made.extend(
-                    featurize(
-                        zoom=zoom,
-                        njobs=njobs,
-                        gpuid=gpuid,
-                        store=storebursts,
-                        candies=Candies.load(batch),
-                        interface=FileInterface[interface].load(fn=str(fn)),
-                    )
-                )
+            face = FileInterface[interface].load(fn=str(fn))
         except KeyError:
             raise CandiesError("INVALID INTERFACE. ABORT.")
+        made = []
+        for _, batch in group.groupby(np.arange(len(group)) // batchsize):
+            made.extend(
+                featurize(
+                    zoom=zoom,
+                    njobs=njobs,
+                    gpuid=gpuid,
+                    interface=face,
+                    store=storebursts,
+                    candies=Candies.load(batch),
+                )
+            )
         for candy in classify(
             gpuid=gpuid,
             modelid=model,
@@ -62,7 +63,7 @@ def wrap(
         ):
             candy.save(fn=out)
             if storebursts:
-                candy.sliced.store(f"{candy.id}.highres.{storeformat}")
+                candy.sliced.store(out / f"{candy.id}.highres.{storeformat}")
 
 
 __all__ = ["wrap"]

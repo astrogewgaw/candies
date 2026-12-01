@@ -244,7 +244,7 @@ class Slice:
                         fh=float(extras["fh"]),
                         fl=float(extras["fl"]),
                         bw=float(extras["bw"]),
-                        nbits=int(extras["nt"]),
+                        nbits=int(extras["nbits"]),
                         tbeg=float(extras["tbeg"]),
                         tend=float(extras["tend"]),
                     )
@@ -273,13 +273,13 @@ class Slice:
                     fh=fh,
                     dt=dt,
                     df=df,
+                    fl=fl,
                     bw=bw,
                     tbeg=0.0,
                     data=data,
                     extras=meta,
                     nbits=nbits,
                     tend=nt * dt,
-                    fl=fh - bw + (0.5 * df),
                 )
             case _:
                 raise CandiesError("INVALID DATA FORMAT. ABORT.")
@@ -308,6 +308,8 @@ class Slice:
                     f.attrs["df"] = self.df
                     f.attrs["dt"] = self.dt
                     f.attrs["fh"] = self.fh
+                    f.attrs["fl"] = self.fl
+                    f.attrs["bw"] = self.bw
                     f.attrs["tbeg"] = self.tbeg
                     f.attrs["tend"] = self.tend
                     f.attrs["nbits"] = self.nbits
@@ -341,11 +343,9 @@ class Slice:
                     "pulsarcentric": self.extras.get("pulsarcentric", 0),
                     "source_name": self.extras.get("source_name", "UNKNOWN"),
                 }
-                if (mjd := self.extras.get("mjd", None)) is not None:
-                    hdr["tstart"] = mjd
                 if (ra := self.extras.get("ra", None)) is not None:
                     hdr["src_raj"] = float("".join(re.split(r"[hms]", ra)[:-1]))
-                if (dec := self.extras.get("ra", None)) is not None:
+                if (dec := self.extras.get("dec", None)) is not None:
                     hdr["src_dej"] = float("".join(re.split(r"[dms]", dec)[:-1]))
                 writefil(hdr, self.data, fn)
             case _:
@@ -440,6 +440,7 @@ class Candy:
                 snr=float(attrs["snr"]),
                 wbin=int(attrs["wbin"]),
                 label=bool(attrs["label"]),
+                beam=int(attrs.get("beam", 0)),
                 dmtransform=DMTransform.load(fn=fn),
                 dedispersed=Dedispersed.load(fn=fn),
                 extras=dict(f["extras"].attrs.items()),
@@ -458,6 +459,7 @@ class Candy:
             f.attrs["t0"] = self.t0
             f.attrs["snr"] = self.snr
             f.attrs["wbin"] = self.wbin
+            f.attrs["beam"] = self.beam
             f.attrs["label"] = self.label
             f.attrs["probability"] = self.probability
             group = f.create_group("extras")
@@ -678,8 +680,8 @@ def readtransientx(fn: str | Path) -> list[Candy]:
     ).iterrows():
         t0 = float(row["stime"])
         hdr = readhdr(row["file"])
-        t0 = t0 - hdr["mjd"]
-        wbin = int(float(row["width"]) / readhdr(row["file"])["dt"])
+        t0 = (t0 - hdr["tstart"]) * 60 * 60 * 24
+        wbin = int(float(row["width"]) / hdr["tsamp"])
         items.append(
             Candy(
                 t0=t0,

@@ -31,17 +31,18 @@ def store(
 
     for fn, group in df.groupby("fn"):
         try:
-            for candy in track(
-                transient=True,
-                description="Storing...",
-                sequence=Candies.load(group),
-            ):
-                candy = FileInterface[interface].load(fn=str(fn)).slice(candy)
-                sliced = candy.sliced
-                if sliced is not None:
-                    sliced.store(storeto / f"{candy.id}.highres.{storeformat}")
+            face = FileInterface[interface].load(fn=str(fn))
         except KeyError:
             raise CandiesError("INVALID INTERFACE. ABORT.")
+        for candy in track(
+            transient=True,
+            description="Storing...",
+            sequence=Candies.load(group),
+        ):
+            candy = face.slice(candy)
+            sliced = candy.sliced
+            if sliced is not None:
+                sliced.store(storeto / f"{candy.id}.highres.{storeformat}")
 
 
 __all__ = ["store"]

@@ -1,19 +1,23 @@
 # Known bugs
 
-A TODO list of bugs found while reading the code, to fix later. The line numbers are from commit `a2857a9`. Items marked **(verify)** look wrong from reading alone and need checking before anyone fixes them.
+A TODO list of bugs found while reading the code, to fix later. The line numbers are from commit `a2857a9`. Status last checked on 2026-12-01 against `afdefae` plus the uncommitted changes in the working tree. Items marked **(verify)** look wrong from reading alone and need checking before anyone fixes them.
 
 ## Decisions needed
 
 These open questions block some of the fixes below. Record each answer here, then fix the matching bug.
 
-- [ ] **`test_featurize` reference.** Regenerate `tests/data/test.h5` from the current code, or relax the DMT tolerance with a comment explaining why? (See the high-priority item for the findings.)
+- [x] **`test_featurize` reference.** Regenerate `tests/data/test.h5` from the current code, or relax the DMT tolerance with a comment explaining why? (See the high-priority item for the findings.)
+  *Answer:* regenerate it.
 - [ ] **Ascending-frequency files (`foff > 0`).** Should the channels be flipped when the data is loaded or sliced, so that channel 0 is always `fh`? Or should such files be rejected with a `CandiesError`? Either way, someone first needs to confirm that features from such files are currently wrong.
 - [ ] **`nf` that is below 256 or not a multiple of 256.** Raise a `CandiesError`, pad or interpolate up to 256 channels, or crop to a multiple of 256 before downsampling? If cropping, decide which band edge to drop.
-- [ ] **Bit depths other than 8.** Support 16- and 32-bit data in the SIGPROC and GMRT interfaces (byte offsets and `nt`), or reject them with a `CandiesError`? Also, should GMRT `nt` take `npol` into account?
+- [x] **Bit depths other than 8.** Support 16- and 32-bit data in the SIGPROC and GMRT interfaces (byte offsets and `nt`), or reject them with a `CandiesError`? Also, should GMRT `nt` take `npol` into account?
+  *Answer:* support them (the working tree now scales offsets and `nt` by `nbits // 8`). Still open: whether GMRT `nt` should take `npol` into account.
 - [ ] **Writing `.fil` slices.** Set `size` in `Slice.store`, fix `priwo.writefil` upstream and pin a newer `priwo`, or change the default `storeformat` to `h5`?
 - [ ] **`ra` / `dec` stored as floats in radians (SPOTLIGHT).** When writing `.fil`, should `Slice.store` convert them to SIGPROC `hhmmss.s` / `ddmmss.s` values, or skip them? Should the headers keep one convention (strings or radians) across interfaces?
-- [ ] **`Slice.store` (`.h5`) and `fl` / `bw`.** Write `fl` and `bw` as attributes, or derive them in `Slice.load` from `fh`, `df` and `nf`?
-- [ ] **TransientX `stime`.** Is it an MJD or seconds from the start of the file? This decides whether a `* 86400` is missing. Should rows that fail to parse be logged instead of silently skipped?
+- [x] **`Slice.store` (`.h5`) and `fl` / `bw`.** Write `fl` and `bw` as attributes, or derive them in `Slice.load` from `fh`, `df` and `nf`?
+  *Answer:* write them as attributes.
+- [x] **TransientX `stime`.** Is it an MJD or seconds from the start of the file? This decides whether a `* 86400` is missing. Should rows that fail to parse be logged instead of silently skipped?
+  *Answer:* an MJD; the `* 86400` has been added. The current code has no `try`/`except` in the loop, so rows are no longer skipped silently.
 - [ ] **Candidates with no data file.** If `--datafile` is not given and a row has no `fn`, should it be a warning, a `CandiesError`, or still silently dropped?
 - [ ] **Model cache directory.** Rename `~/onxxmodels` to `~/onnxmodels` with a fallback lookup or migration, or keep the misspelling for good?
 
@@ -65,26 +69,63 @@ These open questions block some of the fixes below. Record each answer here, the
   *Fix:* add `pytz` to `dependencies`, or switch to the standard library's `zoneinfo`.
   *Fixed:* in `08e2a08`.
 
-- [ ] **`test_featurize` fails: the DMT no longer matches `tests/data/test.h5`.**
+- [x] **`test_featurize` fails: the DMT no longer matches `tests/data/test.h5`.**
   `tests/test_featurize.py`
   The CPU featurizer reproduces the dedispersed data exactly, but the DM transform differs by up to 0.0138 (with values up to about 19.7), which is outside `np.allclose`'s default tolerance. Find out whether the reference came from an older version of the code (for example a different DM grid, rounding, or `fastmath` behaviour) and regenerate it deliberately, or relax the tolerance with a stated reason.
   *Findings:* the dedispersed image and the DM grid (`lodm`, `hidm`, `ddm`) match exactly, and the correlation is 0.99999999. Only 6 of the 256 DM rows differ by more than 1e-4 (rows 131, 143, 156, 176, 236, 243). This is `allshifts.astype(np.int32)` truncation: a last-bit change in the shift arithmetic moves a few (DM, channel) shifts across an integer boundary. Recomputing the DM grid in float64 changes just 9 of about 1M shifts and already gives differences of the same size (about 0.01). No variant tried (float64 grid, float64 per-DM shifts, NumPy-1-style float32 promotion) reproduces the reference bit for bit, so the reference was probably made with a different NumPy/numba version. Nothing in `featurize.py`'s maths has changed since `2ebdd57`. Decide whether to regenerate the reference or relax the tolerance.
+  *Fixed:* regenerated `tests/data/test.h5` from the current code on 2026-12-01. Compared with the old file, `data_freq_time`, every root attribute and every `extras` attribute are identical. `data_dm_time` changed by at most 0.0138, and a `beam` attribute (0) was added. `test_featurize` and `test_classify` both pass.
+
+## New: regressions in the uncommitted changes
+
+- [x] **`Candy.load` raises `KeyError: 'beam'` on files written before `beam` was saved.**
+  `base.py:442`
+  `beam=int(attrs["beam"])` requires the attribute, but older `.h5` files, including `tests/data/test.h5`, lack it. `test_featurize::test_cpu` now fails with `KeyError: 'beam'` before it reaches the DMT comparison, `test_classify` breaks the same way, and `candies label` / `plot` fail on existing feature files.
+  *Fix:* `beam=int(attrs.get("beam", 0))`.
+  *Fixed and verified:* `test_classify` passes again, and `test_featurize` gets past loading and fails only at the known DMT comparison.
+
+- [x] **`np.frombuffer` `count` is multiplied by the bytes per sample.**
+  `interfaces/sigproc.py` and `interfaces/gmrt.py` (`slice`, all four cases)
+  `offset` is in bytes, so scaling it by `nbits // 8` is correct. `count` is a number of items of `dtype`, so it must not be scaled. For 16- or 32-bit data each read returns 2–4× too many samples, so the slice is too long and `data[:, -N0:] = tempdata` fails on a shape mismatch. Near the end of a file the read raises `ValueError: buffer is smaller than requested size`. 8-bit data is unaffected.
+  *Fix:* drop the `* (self.nbits // 8)` from every `count=`.
+  *Fixed and verified* on synthetic 8-, 16- and 32-bit files. `nt` is correct, and the sliced values match the file in all four slicing cases for SIGPROC. GMRT matches in cases 1 and 3 but fails in 2A and 2B (see the next bug).
+
+- [x] **`readtransientx` reads `hdr["mjd"]`, which `priwo.readhdr` never sets.**
+  `base.py:683`
+  `priwo.readhdr` returns the raw SIGPROC keys, so the start MJD is under `tstart`, and this raises `KeyError`. This was already broken at `a2857a9`, where the `try`/`except` swallowed the error for every row and the reader always ended with `DATAFILE NOT FOUND`. Now that the `try` is gone, the `KeyError` surfaces directly. (`readhdr` is also called twice per row.)
+  *Fix:* use `hdr["tstart"]`.
+  *Fixed and verified:* that line now runs, but the next one fails (see below).
+
+- [x] **GMRT padding multiplies an integer array by float medians in place.**
+  `interfaces/gmrt.py` (`slice`, cases 2A and 2B)
+  `data = np.ones_like(tempdata, shape=...)` keeps the data's integer dtype, and `data *= medians[:, None]` (float64) then raises `UFuncTypeError: Cannot cast ufunc 'multiply' output from dtype('float64') to dtype('uint8')`. Every GMRT candidate whose window runs past the start of an 8- or 16-bit file fails to slice. 32-bit (float32) data works. Case 3 and `sigproc.py` are fine because they still use `np.ones_like(...) * medians`, which returns float64.
+  *Fix:* go back to `data = np.ones_like(tempdata, shape=(self.nf, NR)) * medians[:, None]`, as in case 3.
+  *Fixed and verified:* all four slicing cases now give correct values at 8, 16 and 32 bits for both GMRT and SIGPROC.
+
+- [x] **`readtransientx` reads `readhdr(...)["dt"]`, which `priwo.readhdr` never sets.**
+  `base.py:684`
+  The SIGPROC key is `tsamp`, so this raises `KeyError: 'dt'`. Like the `mjd` bug, it was hidden by the old catch-all `except`.
+  *Fix:* `wbin = int(float(row["width"]) / hdr["tsamp"])`, which also reuses `hdr` instead of reading the header a second time.
+  *Fixed and verified:* a synthetic TransientX row at `tstart + 2 s` loads with `t0 = 2.0 s` (to within float64 MJD precision, about 1e-6 s) and the right `wbin`.
 
 ## Medium priority: wrong metadata and silent misbehaviour
 
-- [ ] **`Slice.load` (`.h5`) reads `nbits` from `nt`.**
+- [x] **`Slice.load` (`.h5`) reads `nbits` from `nt`.**
   `base.py:250`: `nbits=int(extras["nt"])` should be `extras["nbits"]`.
+  *Fixed* in the working tree.
 
-- [ ] **`Slice.store` (`.fil`) writes the RA into `src_dej`.**
+- [x] **`Slice.store` (`.fil`) writes the RA into `src_dej`.**
   `base.py:351`: `dec := self.extras.get("ra", None)` should be `get("dec", None)`.
+  *Fixed* in the working tree.
 
-- [ ] **(verify) `Slice.store` (`.h5`) does not write `fl` or `bw`, but `Slice.load` needs them.**
+- [x] **(verify) `Slice.store` (`.h5`) does not write `fl` or `bw`, but `Slice.load` needs them.**
   `base.py:~305-320` and `base.py:240-252`
   The round trip only works if those keys happen to be in `extras`. GMRT headers include them; SIGPROC headers from `priwo.readhdr` probably do not.
+  *Fixed* in the working tree: `fl` and `bw` are now written as attributes.
 
-- [ ] **`Slice.load` (`.fil`) ignores the `fl` it has just computed.**
+- [x] **`Slice.load` (`.fil`) ignores the `fl` it has just computed.**
   `base.py:285`
   The ascending-frequency branch computes `fl`, but the constructor call recomputes it as `fh - bw + 0.5*df`, which is wrong for `foff > 0`.
+  *Fixed* in the working tree: the computed `fl` is passed through.
 
 - [ ] **(verify) Files with ascending frequency (`foff > 0`).**
   `interfaces/sigproc.py`, `base.py`
@@ -94,26 +135,30 @@ These open questions block some of the fixes below. Record each answer here, the
   `featurize.py:155`
   `fd = int(nf / 256)`. If `nf < 256`, `fd == 0` and there is a division by zero in the kernels. If `nf` is not a multiple of 256, `nfred > 256` and the crop silently drops the high-index (lowest-frequency) channels.
 
-- [ ] **`make` and `wrap` write the raw slices to the current directory, not to `--out`.**
+- [x] **`make` and `wrap` write the raw slices to the current directory, not to `--out`.**
   `app/commands/make.py:52`, `app/commands/wrap.py:61`
   `store.py:36` gets this right: it prefixes the path with `storeto`.
+  *Fixed* in the working tree.
 
-- [ ] **Broad `except KeyError` blocks in `make`, `wrap` and `store` hide unrelated errors.**
+- [x] **Broad `except KeyError` blocks in `make`, `wrap` and `store` hide unrelated errors.**
   `app/commands/make.py:47`, `wrap.py:51`, `store.py:37`
   Every `KeyError` raised during loading, slicing or featurizing is reported as `INVALID INTERFACE`.
   *Fix:* catch only around the `FileInterface[interface]` lookup.
+  *Fixed* in the working tree: the `try` now wraps only `FileInterface[interface].load(...)`. A `KeyError` inside `load` itself (for example a missing GMRT header key) is still reported as `INVALID INTERFACE`.
 
-- [ ] **(verify) Time units in `readtransientx`.**
+- [x] **(verify) Time units in `readtransientx`.**
   `base.py:694`
   `t0 = stime - hdr["mjd"]` gives a difference in days if `stime` is an MJD, but `Candy.t0` is in seconds. A `* 86400` may be missing. Also, every exception in the loop is swallowed silently.
+  *Fixed* in the working tree: the difference is multiplied by 86400. But see the new `hdr["mjd"]` bug below.
 
 - [ ] **Candidates with no data file are silently dropped.**
   `app/commands/make.py`, `wrap.py`, `store.py`
   If `--datafile` is not given, rows with `fn = NaN` disappear in `df.groupby("fn")` with no warning.
 
-- [ ] **Byte offsets and `nt` assume 8-bit data.**
+- [ ] **Byte offsets and `nt` assume 8-bit data.** (partly fixed)
   `interfaces/sigproc.py` (`load` and `slice`), `interfaces/gmrt.py` (`slice`)
   `np.frombuffer(offset=...)` takes bytes, but the code passes `N0 * self.nf` samples. `SIGPROCFile.load` also computes `nt = (size - nskip) / nf` without `nbits`. For 16- or 32-bit files the slices start at the wrong place, and `nt` is 2–4× too large.
+  *Status:* the working tree fixes `nt` in both interfaces and the byte `offset`s. But it also multiplies `count` by `nbits // 8`, and `count` is in items, not bytes. See the new regression below.
 
 - [ ] **`Slice.store` (`.fil`) fails with the installed `priwo` (0.0.3).**
   `base.py` (`Slice.store`, case `".fil"`)
@@ -125,7 +170,7 @@ These open questions block some of the fixes below. Record each answer here, the
 
 ## Low priority
 
-- [ ] `Candy.save` and `Candy.load` do not round-trip `beam`.
+- [x] `Candy.save` and `Candy.load` do not round-trip `beam`. *Fixed* in the working tree, but see the new regression below.
 - [ ] `classify.py:156`: `modeldir.mkdir(exist_ok=True)` has no `parents=True`, so it fails if `$ONNX_HOME`'s parent does not exist.
 - [ ] The default model cache directory is misspelled `~/onxxmodels` in `classify.onnxdir`. Fixing it needs a migration step or a fallback lookup so existing downloads are not orphaned.
-- [ ] `src/candies/app/` has no `__init__.py`. It works as a namespace package, but any `candies/app.py` will shadow it and break the CLI. Adding `__init__.py` makes this robust.
+- [x] `src/candies/app/` has no `__init__.py`. It works as a namespace package, but any `candies/app.py` will shadow it and break the CLI. Adding `__init__.py` makes this robust. *Fixed* in `afdefae`; `CLAUDE.md` has been updated to match.
