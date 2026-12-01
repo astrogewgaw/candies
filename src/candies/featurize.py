@@ -21,13 +21,17 @@ from candies.logging import log
 
 
 def znorm(X: np.ndarray) -> np.ndarray:
-    X = X.astype(np.float32)
+    # Normalise in float64 and return float32. `detrend` goes through LAPACK,
+    # whose OpenBLAS kernels differ by CPU. In float32 that changes the output
+    # by up to ~2e-5; in float64 the difference vanishes when rounding to
+    # float32, so the features are the same on every CPU.
+    X = X.astype(np.float64)
     X = np.nan_to_num(X)
     X = detrend(X)
     X = X - np.median(X)
     X = X / np.std(X)
     X = np.nan_to_num(X)
-    return X
+    return X.astype(np.float32)
 
 
 @dataclass
