@@ -16,3 +16,5 @@ src/candies/_version.py
 *.egg
 *.py[cod]
 *.egg-info
+
+.asv/

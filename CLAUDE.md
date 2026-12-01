@@ -22,7 +22,16 @@ just clean            # remove build/cache dirs (uses `fd`)
 pytest                # run all tests
 pytest tests/test_featurize.py::test_cpu   # single test
 CANDIES_DEBUG=1 candies ...                # enable DEBUG-level logging
+just bench            # asv run HEAD^!  (benchmarks in benchmarks/, config in asv.conf.json)
+just bench-compare    # asv continuous dev HEAD
+asv run --python=same --quick              # fast check against the current env
 ```
+
+asv keeps its environments and results in `.asv/` (git-ignored). Benchmarks only use the public API (`Featurizer[...]`, `znorm`), so they run on old commits too. GPU benchmarks are skipped when CUDA is unavailable.
+
+CI (`.github/workflows/`), CPU-only for now:
+- `tests.yml` runs `pytest` on every push and PR.
+- `benchmarks.yml` runs asv on every pushed commit. It stores the results on the `asv-results` branch, and GitHub Pages serves the HTML report from that branch's `docs/` folder. On PRs into `dev`, it posts an informational `asv continuous` comparison to the job summary.
 
 The version comes from git tags via `setuptools_scm`, which writes `src/candies/_version.py`. Do not edit that file.
 
