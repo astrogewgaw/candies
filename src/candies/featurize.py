@@ -169,6 +169,12 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
         """
         return (self.ntred // 2 - 128) * self.td
 
+    def starts(self, shifts: np.ndarray) -> np.ndarray:
+        """
+        Wrapped index of the first sample of the output window, per shift.
+        """
+        return (np.int32(self.j0) + shifts) % np.int32(self.nt)
+
     @abstractmethod
     def run(self) -> Candy:
         pass
@@ -186,43 +192,72 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
 
 # All kernels compute only the 256 output samples that are kept: output
 # column `jjy` sums the full-resolution samples `j0 + jjy * td + [0, td)`, where
-# `j0 = (ntred // 2 - 128) * td`. The shifted index wraps around once, as
-# `np.roll` would.
+# `j0 = (ntred // 2 - 128) * td`. Shifted indices wrap around, as `np.roll`
+# would. The CPU kernels take `starts = (j0 + shifts) % nt`, precomputed on the
+# host by `Featurizer.starts`.
 
 
 @njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
-def cpucalcdd(Y, X, shifts, td, fd, j0):
-    nf = X.shape[0]
+def cpuaddrow(acc, X, ii, a):
+    """
+    acc[jw] += X[ii, (a + jw) % nt], for jw in [0, len(acc)) and 0 <= a < nt,
+    as at most two contiguous runs. The runs are indexed through slices, so
+    numba emits no negative-index checks and LLVM can vectorise the loops.
+    """
     nt = X.shape[1]
-    nfy = Y.shape[0]
-    nty = Y.shape[1]
-    for ii in range(min(nf, nfy * fd)):
-        iiy = ii // fd
-        for jjy in range(nty):
-            for qq in range(td):
-                jjx = j0 + jjy * td + qq + shifts[ii]
-                if jjx >= nt:
-                    jjx -= nt
-                Y[iiy, jjy] += X[ii, jjx]
+    nw = acc.shape[0]
+    n1 = min(nw, nt - a)
+    acc1 = acc[:n1]
+    row1 = X[ii, a : a + n1]
+    for jw in range(n1):
+        acc1[jw] += row1[jw]
+    acc2 = acc[n1:]
+    row2 = X[ii, : nw - n1]
+    for jw in range(nw - n1):
+        acc2[jw] += row2[jw]
 
 
 @njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
-def cpucalcdmt(Y, X, shifts, td, j0):
-    nf = X.shape[0]
-    nt = X.shape[1]
-    ndms = Y.shape[0]
-    nty = Y.shape[1]
-    for jjy in range(nty):
+def cpufold(Y, kk, acc, td):
+    """
+    Y[kk, jjy] += sum(acc[jjy * td : (jjy + 1) * td]).
+    """
+    for jjy in range(Y.shape[1]):
+        tot = 0.0
         for qq in range(td):
-            jj = j0 + jjy * td + qq
-            for kk in range(ndms):
-                acc = 0.0
-                for ii in range(nf):
-                    jjx = jj + shifts[kk, ii]
-                    if jjx >= nt:
-                        jjx -= nt
-                    acc += X[ii, jjx]
-                Y[kk, jjy] += acc
+            tot += acc[jjy * td + qq]
+        Y[kk, jjy] += tot
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+def cpucalcdd(Y, X, starts, td, fd, acc):
+    nf = min(X.shape[0], Y.shape[0] * fd)
+    for ii in range(nf):
+        if ii % fd == 0:
+            acc[:] = 0
+        cpuaddrow(acc, X, ii, starts[ii])
+        if (ii % fd == fd - 1) or (ii == nf - 1):
+            cpufold(Y, ii // fd, acc, td)
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+def cpucalcdmt(Y, X, starts, td, acc):
+    nf = X.shape[0]
+    for kk in range(Y.shape[0]):
+        acc[:] = 0
+        for ii in range(nf):
+            cpuaddrow(acc, X, ii, starts[kk, ii])
+        cpufold(Y, kk, acc, td)
+
+
+def cpuacc(X: np.ndarray, td: int) -> np.ndarray:
+    """
+    Row accumulator for the CPU kernels. Sums of up to 4096 8-bit samples are
+    exact in float32 (< 2**24), so the cheaper type is used for them. Anything
+    else is accumulated in float64.
+    """
+    dtype = np.float32 if X.dtype.itemsize == 1 else np.float64
+    return np.zeros(256 * td, dtype=dtype)
 
 
 @cuda.jit(cache=True)
@@ -293,8 +328,9 @@ class CPUFeaturizer(Featurizer):
     def run(self) -> Candy:
         ddcropped = np.zeros((256, 256), dtype=np.float32)
         dmtcropped = np.zeros((256, 256), dtype=np.float32)
-        cpucalcdd(ddcropped, self.data, self.shifts, self.td, self.fd, self.j0)
-        cpucalcdmt(dmtcropped, self.data, self.allshifts, self.td, self.j0)
+        acc = cpuacc(self.data, self.td)
+        cpucalcdd(ddcropped, self.data, self.starts(self.shifts), self.td, self.fd, acc)
+        cpucalcdmt(dmtcropped, self.data, self.starts(self.allshifts), self.td, acc)
 
         self.candy.dedispersed = Dedispersed(
             nt=256,

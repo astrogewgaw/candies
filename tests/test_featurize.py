@@ -93,11 +93,13 @@ def randomcandy(datadir, nt: int, wbin: int, dm: float, dtype=np.uint8) -> Candy
 
 CASES = [
     # (nt, wbin, dm, dtype): includes nt % td != 0 (e.g. 1217 with td = 2, 4).
+    # As for real slices, nt covers twice the sweep at the candidate's DM (about
+    # 22.5 samples per unit DM here), so that every shift is below nt.
     (1216, 1, 26.8, np.uint8),
-    (1217, 4, 30.0, np.uint8),
-    (2049, 8, 60.0, np.uint8),
-    (4099, 32, 120.0, np.uint8),
-    (1301, 5, 40.0, np.float64),
+    (1217, 4, 20.0, np.uint8),
+    (2049, 8, 40.0, np.uint8),
+    (4099, 32, 80.0, np.uint8),
+    (1301, 5, 25.0, np.float64),
 ]
 
 
