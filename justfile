@@ -33,3 +33,8 @@ default:
     pip uninstall {{pkg}}
     rm -rf src/{{pkg}}.egg-info
     rm -rf src/{{pkg}}/_version.py
+
+
+@test: && clean
+    @echo "Testing..."
+    pytest -vvv
