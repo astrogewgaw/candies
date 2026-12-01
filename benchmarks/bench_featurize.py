@@ -42,7 +42,7 @@ def makecandy(nt: int, wbin: int) -> Candy:
 
 class CPUFeaturize:
     params = ([1216, 8192, 32768], [1, 8, 32])
-    param_names = ["nt", "wbin"]
+    param_names = ("nt", "wbin")
 
     number = 1
     rounds = 1
@@ -55,7 +55,9 @@ class CPUFeaturize:
 
     def setup(self, nt, wbin):
         self.candy = makecandy(nt, wbin)
-        self.featurizer = Featurizer[self.kind](self.candy, gpuid=self.gpuid, store=True)
+        self.featurizer = Featurizer[self.kind](
+            self.candy, gpuid=self.gpuid, store=True
+        )
         # Real slices always hold at least 256 downsampled samples.
         if self.featurizer.ntred < 256:
             raise NotImplementedError
@@ -88,7 +90,7 @@ class Stages:
         self.image = np.random.default_rng(42).normal(size=(256, 256))
 
     def time_allshifts(self):
-        self.featurizer.allshifts
+        _ = self.featurizer.allshifts
 
     def time_znorm(self):
         znorm(self.image)

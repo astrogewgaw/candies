@@ -117,7 +117,7 @@ These open questions block some of the fixes below. Record each answer here, the
 - [x] **GPU accumulators are never zeroed.**
   `featurize.py` (`GPUFeaturizer.run`)
   `cuda.device_array` returns uninitialised memory, like `np.empty`, but `calcdd` / `calcdmt` accumulate into it with `atomic.add`. The `cuda.close()` after every candidate probably hid this, because fresh contexts tend to hand back zeroed memory.
-  *Fixed:* the outputs are zeroed by a kernel before accumulating, and the context is now kept alive between candidates.
+  *Fixed:* the outputs were first zeroed by a kernel. The kernels have since been rewritten to use one thread per output pixel, with no atomics, so every output is written exactly once. The context is now kept alive between candidates.
 
 ## Medium priority: wrong metadata and silent misbehaviour
 
