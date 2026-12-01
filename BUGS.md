@@ -107,6 +107,18 @@ These open questions block some of the fixes below. Record each answer here, the
   *Fix:* `wbin = int(float(row["width"]) / hdr["tsamp"])`, which also reuses `hdr` instead of reading the header a second time.
   *Fixed and verified:* a synthetic TransientX row at `tstart + 2 s` loads with `t0 = 2.0 s` (to within float64 MJD precision, about 1e-6 s) and the right `wbin`.
 
+## Found while optimising the featurizer (`perf/featurize`)
+
+- [x] **The featurizer kernels write out of bounds when `nt % td != 0`.**
+  `featurize.py` (`calcdd` / `calcdmt`, CPU and GPU)
+  `jjy = jj // td` reaches `ntred` for the last `nt % td` samples. With `boundscheck=False` on the CPU, and with no bounds checks on the GPU, the kernels then write into column 0 of the next row, or past the end of the buffer. When `ntred == 256` the crop starts at column 0, so the corrupted values end up in the features. `test_cpu_oracle[4099-32-...]` reproduces this.
+  *Fixed:* the kernels now compute only the central 256 output samples, so the output index cannot reach `ntred`.
+
+- [x] **GPU accumulators are never zeroed.**
+  `featurize.py` (`GPUFeaturizer.run`)
+  `cuda.device_array` returns uninitialised memory, like `np.empty`, but `calcdd` / `calcdmt` accumulate into it with `atomic.add`. The `cuda.close()` after every candidate probably hid this, because fresh contexts tend to hand back zeroed memory.
+  *Fixed:* the outputs are zeroed by a kernel before accumulating, and the context is now kept alive between candidates.
+
 ## Medium priority: wrong metadata and silent misbehaviour
 
 - [x] **`Slice.load` (`.h5`) reads `nbits` from `nt`.**
