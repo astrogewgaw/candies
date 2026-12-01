@@ -177,57 +177,134 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
             return self.candy
 
 
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+def cpucrop(Y, X, stride):
+    nf = Y.shape[0]
+    nt = Y.shape[1]
+    for ii in range(nf):
+        for jj in range(nt):
+            Y[ii, jj] = X[ii, jj + stride]
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+def cpucalcdd(Y, X, shifts, td, fd):
+    nf = X.shape[0]
+    nt = X.shape[1]
+    for ii in range(nf):
+        for jj in range(nt):
+            iiy = ii // fd
+            jjy = jj // td
+            jjx = jj + shifts[ii]
+            if jjx >= nt:
+                jjx -= nt
+            Y[iiy, jjy] += X[ii, jjx]
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+def cpucalcdmt(Y, X, shifts, td):
+    nf = X.shape[0]
+    nt = X.shape[1]
+    ndms = Y.shape[0]
+    for jj in range(nt):
+        for kk in range(ndms):
+            acc = 0.0
+            jjy = jj // td
+            for ii in range(nf):
+                shift = shifts[kk, ii]
+                jjx = jj + shift
+                if jjx >= nt:
+                    jjx -= nt
+                acc += X[ii, jjx]
+            Y[kk, jjy] += acc
+
+
+@cuda.jit(cache=True)
+def gpuzero(Y):
+    ii, jj = cuda.grid(2)  # type: ignore
+    if (ii < Y.shape[0]) and (jj < Y.shape[1]):
+        Y[ii, jj] = 0
+
+
+@cuda.jit(cache=True, fastmath=True)
+def gpucrop(Y, X, stride):
+    nf = Y.shape[0]
+    nt = Y.shape[1]
+    ii, jj = cuda.grid(2)  # type: ignore
+    if (ii < nf) and (jj < nt):
+        Y[ii, jj] = X[ii, jj + stride]
+
+
+@cuda.jit(cache=True, fastmath=True)
+def gpucalcdd(Y, X, shifts, td, fd):
+    nf = X.shape[0]
+    nt = X.shape[1]
+    ii, jj = cuda.grid(2)  # type: ignore
+    if (ii < nf) and (jj < nt):
+        iiy = ii // fd
+        jjy = jj // td
+        jjx = jj + shifts[ii]
+        if jjx >= nt:
+            jjx -= nt
+        cuda.atomic.add(Y, (iiy, jjy), X[ii, jjx])  # type: ignore
+
+
+@cuda.jit(cache=True, fastmath=True)
+def gpucalcdmt(Y, X, shifts, td):
+    nf = X.shape[0]
+    nt = X.shape[1]
+    ndms = Y.shape[0]
+    jj, kk = cuda.grid(2)  # type: ignore
+    if jj < nt and kk < ndms:
+        acc = 0.0
+        jjy = jj // td
+        for ii in range(nf):
+            shift = shifts[kk, ii]
+            jjx = jj + shift
+            if jjx >= nt:
+                jjx -= nt
+            acc += X[ii, jjx]
+        cuda.atomic.add(Y, (kk, jjy), acc)  # type: ignore
+
+
+def gpudata(X: np.ndarray) -> np.ndarray:
+    """
+    Data to copy to the GPU: integer samples keep their (small) dtype, anything
+    else (e.g. median-padded float64 slices) is sent as float32.
+    """
+    if np.issubdtype(X.dtype, np.integer):
+        return np.ascontiguousarray(X)
+    return np.ascontiguousarray(X, dtype=np.float32)
+
+
+_gpuid: int | None = None
+
+
+def gpuselect(gpuid: int) -> None:
+    """
+    Select a GPU once per process and keep its context alive, instead of
+    creating and destroying a context for every candidate.
+    """
+    global _gpuid
+    if _gpuid != gpuid:
+        if _gpuid is not None:
+            cuda.close()
+        cuda.select_device(gpuid)
+        _gpuid = gpuid
+
+
 @dataclass
 class CPUFeaturizer(Featurizer):
     def run(self) -> Candy:
-        @njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
-        def crop(Y, X, stride):
-            nf = Y.shape[0]
-            nt = Y.shape[1]
-            for ii in range(nf):
-                for jj in range(nt):
-                    Y[ii, jj] = X[ii, jj + stride]
-
-        @njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
-        def calcdd(Y, X, shifts, td, fd):
-            nf = X.shape[0]
-            nt = X.shape[1]
-            for ii in range(nf):
-                for jj in range(nt):
-                    iiy = ii // fd
-                    jjy = jj // td
-                    jjx = jj + shifts[ii]
-                    if jjx >= nt:
-                        jjx -= nt
-                    Y[iiy, jjy] += X[ii, jjx]
-
-        @njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
-        def calcdmt(Y, X, shifts, td):
-            nf = X.shape[0]
-            nt = X.shape[1]
-            ndms = Y.shape[0]
-            for jj in range(nt):
-                for kk in range(ndms):
-                    acc = 0.0
-                    jjy = jj // td
-                    for ii in range(nf):
-                        shift = shifts[kk, ii]
-                        jjx = jj + shift
-                        if jjx >= nt:
-                            jjx -= nt
-                        acc += X[ii, jjx]
-                    Y[kk, jjy] += acc
-
         dd = np.zeros((self.nfred, self.ntred), dtype=np.float32)
         dmt = np.zeros((self.ndms, self.ntred), dtype=np.float32)
         ddcropped = np.zeros((256, 256), dtype=np.float32)
         dmtcropped = np.zeros((256, 256), dtype=np.float32)
 
-        calcdd(dd, self.data, self.shifts, self.td, self.fd)
-        crop(ddcropped, dd, self.ntred // 2 - 128)
+        cpucalcdd(dd, self.data, self.shifts, self.td, self.fd)
+        cpucrop(ddcropped, dd, self.ntred // 2 - 128)
 
-        calcdmt(dmt, self.data, self.allshifts, self.td)
-        crop(dmtcropped, dmt, self.ntred // 2 - 128)
+        cpucalcdmt(dmt, self.data, self.allshifts, self.td)
+        cpucrop(dmtcropped, dmt, self.ntred // 2 - 128)
 
         self.candy.dedispersed = Dedispersed(
             nt=256,
@@ -260,49 +337,11 @@ class CPUFeaturizer(Featurizer):
 @dataclass
 class GPUFeaturizer(Featurizer):
     def run(self) -> Candy:
-        cuda.select_device(self.gpuid)
+        gpuselect(self.gpuid)
         stream = cuda.stream()
 
-        @cuda.jit(cache=True, fastmath=True)
-        def crop(Y, X, stride):
-            nf = Y.shape[0]
-            nt = Y.shape[1]
-            ii, jj = cuda.grid(2)  # type: ignore
-            if (ii < nf) and (jj < nt):
-                Y[ii, jj] = X[ii, jj + stride]
-
-        @cuda.jit(cache=True, fastmath=True)
-        def calcdd(Y, X, shifts, td, fd):
-            nf = X.shape[0]
-            nt = X.shape[1]
-            ii, jj = cuda.grid(2)  # type: ignore
-            if (ii < nf) and (jj < nt):
-                iiy = ii // fd
-                jjy = jj // td
-                jjx = jj + shifts[ii]
-                if jjx >= nt:
-                    jjx -= nt
-                cuda.atomic.add(Y, (iiy, jjy), X[ii, jjx])  # type: ignore
-
-        @cuda.jit(cache=True, fastmath=True)
-        def calcdmt(Y, X, shifts, td):
-            nf = X.shape[0]
-            nt = X.shape[1]
-            ndms = Y.shape[0]
-            jj, kk = cuda.grid(2)  # type: ignore
-            if jj < nt and kk < ndms:
-                acc = 0.0
-                jjy = jj // td
-                for ii in range(nf):
-                    shift = shifts[kk, ii]
-                    jjx = jj + shift
-                    if jjx >= nt:
-                        jjx -= nt
-                    acc += X[ii, jjx]
-                cuda.atomic.add(Y, (kk, jjy), acc)  # type: ignore
-
         shiftsdevice = cuda.to_device(self.shifts, stream=stream)
-        datadevice = cuda.to_device(self.data, stream=stream)
+        datadevice = cuda.to_device(gpudata(self.data), stream=stream)
         allshiftsdevice = cuda.to_device(self.allshifts, stream=stream)
         ddcropped = cuda.device_array(
             (256, 256),
@@ -329,9 +368,18 @@ class GPUFeaturizer(Featurizer):
             dtype=np.float32,  # type: ignore
         )
 
+        # The kernels accumulate with atomics, so the outputs must start at 0.
+        threads = (32, 32)
+        for arr in (dddevice, dmtdevice):
+            blocks = (
+                math.ceil(arr.shape[0] / threads[0]),
+                math.ceil(arr.shape[1] / threads[1]),
+            )
+            gpuzero[blocks, threads, stream](arr)  # type: ignore
+
         threads = (32, 32)
         blocks = (math.ceil(self.nf / threads[0]), math.ceil(self.nt / threads[1]))
-        calcdd[blocks, threads, stream](  # type: ignore
+        gpucalcdd[blocks, threads, stream](  # type: ignore
             dddevice,
             datadevice,
             shiftsdevice,
@@ -344,7 +392,7 @@ class GPUFeaturizer(Featurizer):
             math.ceil(self.nfred / threads[0]),
             math.ceil(self.ntred / threads[1]),
         )
-        crop[blocks, threads, stream](ddcropped, dddevice, self.ntred // 2 - 128)  # type: ignore
+        gpucrop[blocks, threads, stream](ddcropped, dddevice, self.ntred // 2 - 128)  # type: ignore
 
         self.candy.dedispersed = Dedispersed(
             nt=256,
@@ -359,7 +407,7 @@ class GPUFeaturizer(Featurizer):
 
         threads = (32, 32)
         blocks = (math.ceil(self.nt / threads[0]), math.ceil(self.ndms / threads[1]))
-        calcdmt[blocks, threads, stream](  # type: ignore
+        gpucalcdmt[blocks, threads, stream](  # type: ignore
             dmtdevice,
             datadevice,
             allshiftsdevice,
@@ -368,7 +416,7 @@ class GPUFeaturizer(Featurizer):
 
         threads = (32, 32)
         blocks = (math.ceil(self.ndms / threads[0]), math.ceil(self.ntred / threads[1]))
-        crop[blocks, threads, stream](  # type: ignore
+        gpucrop[blocks, threads, stream](  # type: ignore
             dmtcropped,
             dmtdevice,
             self.ntred // 2 - 128,
@@ -384,8 +432,6 @@ class GPUFeaturizer(Featurizer):
             dt=self.dt * self.td,
             data=znorm(dmtcropped.copy_to_host(stream=stream)),  # type: ignore
         )
-
-        cuda.close()
 
         if not self.store:
             self.candy.sliced = None
