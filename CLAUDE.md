@@ -35,7 +35,7 @@ The version comes from git tags via `setuptools_scm`, which writes `src/candies/
 | `candies make <cands> [--datafile F]` | slice + featurize → one `<id>.h5` per candidate |
 | `candies label <h5...> [-m a..k]` | classify existing feature `.h5` files, rewrite them with label/probability |
 | `candies wrap <cands> [--datafile F]` | make + label in one pass |
-| `candies plot <h5...>` | render candidate PNGs (dedispersed + DMT + info table) |
+| `candies plot <h5...> [-n N]` | render candidate PNGs (dedispersed + DMT + info table); `-n` plots in parallel, one file per joblib task |
 | `candies store <cands>` | write just the raw slice (`.highres.fil` / `.highres.h5`) |
 | `candies list <cands...>` | print a candidate table / export to CSV |
 

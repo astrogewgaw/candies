@@ -107,7 +107,7 @@ class Dedispersed:
                 px.format(yticklabels=[], xlabel=r"$\Delta t$ (ms)")
 
         if ax is None:
-            fig = uplt.figure(width=3.5, height=3.5)
+            fig = uplt.figure(width=3.5, height=3.5, dpi=kwargs.get("dpi", 150))
             ax = cast(Axes, fig.subplot())
             plotter(ax)
             if show:
@@ -195,7 +195,7 @@ class DMTransform:
             ax.format(ylabel=r"DM (pc cm$^{-3}$)", xlabel=r"$\Delta t$ (ms)")
 
         if ax is None:
-            fig = uplt.figure(width=3.5, height=3.5)
+            fig = uplt.figure(width=3.5, height=3.5, dpi=kwargs.get("dpi", 150))
             ax = cast(Axes, fig.subplot())
             plotter(ax)
             if show:
@@ -371,7 +371,7 @@ class Slice:
             ax.format(ylabel=r"$\nu$ (MHz)", xlabel=r"$\Delta t$ (ms)")
 
         if ax is None:
-            fig = uplt.figure(width=3.5, height=3.5)
+            fig = uplt.figure(width=3.5, height=3.5, dpi=kwargs.get("dpi", 150))
             ax = cast(Axes, fig.subplot())
             plotter(ax)
             ax.format(suptitle=str(self.fn.name))
@@ -493,7 +493,14 @@ class Candy:
             gs = uplt.GridSpec(nrows=nrows, ncols=ncols)
 
             width, height = 2.5 * ncols, 3.0 * nrows
-            fig = uplt.figure(width=width, height=height, share=False)
+            # Lay out and save at the same dpi, or matplotlib parses every
+            # mathtext string twice (once per dpi), thrashing its small cache.
+            fig = uplt.figure(
+                width=width,
+                height=height,
+                share=False,
+                dpi=kwargs.get("dpi", 150),
+            )
 
             if showdd:
                 axtop = fig.subplot(gs[0, 0:2])
