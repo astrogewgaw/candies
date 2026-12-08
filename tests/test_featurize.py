@@ -130,16 +130,54 @@ def test_gpu_parity(datadir, nt, wbin, dm, dtype):
     assert np.allclose(cpu.dmtransform.data, gpu.dmtransform.data, atol=1e-5)
 
 
+@pytest.mark.parametrize(("nt", "wbin", "dm", "dtype"), CASES)
+@pytest.mark.parametrize("zoom", [True, False])
+def test_gpu_layout(datadir, nt, wbin, dm, dtype, zoom):
+    """
+    The windows copied to the GPU, with starts relative to them, give the same
+    sums as the whole slice. Checked with the CPU kernels, so it needs no GPU.
+    """
+    from candies.featurize import (
+        cpuacc,
+        cpucalcdd,
+        cpucalcdmtdirect,
+        gpucompact,
+        gpudtype,
+        gpulayout,
+    )
+
+    f = Featurizer["CPU"](randomcandy(datadir, nt, wbin, dm, dtype), zoom=zoom)
+    lo, ntc = gpulayout(f)
+    assert ntc <= f.nt
+    Xc = np.empty((f.nf, ntc), dtype=gpudtype(f.data))
+    gpucompact(Xc, f.data, lo)
+    X = f.data.astype(Xc.dtype)
+    s1 = ((np.int64(f.j0) + f.shifts - lo) % ntc).astype(np.int32)
+    s2 = ((np.int64(f.j0) + f.allshifts - lo[None, :]) % ntc).astype(np.int32)
+    for calc, sc, sx in [
+        (lambda Y, X, s, acc: cpucalcdd(Y, X, s, f.td, f.fd, acc), s1, f.starts(f.shifts)),
+        (lambda Y, X, s, acc: cpucalcdmtdirect(Y, X, s, f.td, acc), s2, f.starts(f.allshifts)),
+    ]:
+        Yc = np.zeros((256, 256), dtype=np.float32)
+        Yx = np.zeros((256, 256), dtype=np.float32)
+        calc(Yc, Xc, sc, cpuacc(Xc, f.td))
+        calc(Yx, X, sx, cpuacc(X, f.td))
+        assert np.array_equal(Yc, Yx)
+
+
 @pytest.mark.skipif(not cuda.is_available(), reason="CUDA is not available.")
 @pytest.mark.parametrize(("nt", "wbin", "dm", "dtype"), CASES)
 @pytest.mark.parametrize("zoom", [True, False])
 def test_gpu_starts(datadir, nt, wbin, dm, dtype, zoom):
-    from candies.featurize import gpuselect, gpustarts
+    from candies.featurize import gpulayout, gpuselect, gpustarts
 
     f = Featurizer["GPU"](randomcandy(datadir, nt, wbin, dm, dtype), gpuid=0, zoom=zoom)
     gpuselect(0)
-    out = cuda.device_array((f.ndms, f.nf), dtype=np.int32)
-    gpustarts[(-(-f.nf // 128), f.ndms), (128, 1)](
-        out, cuda.to_device(f.dms), cuda.to_device(f.perdmshifts), f.j0, f.nt
-    )
-    assert np.array_equal(out.copy_to_host(), f.starts(f.allshifts))
+    lo, ntc = gpulayout(f)
+    for lo, ntc in [(np.zeros(f.nf, dtype=np.int64), f.nt), (lo, ntc)]:
+        out = cuda.device_array((f.ndms, f.nf), dtype=np.int32)
+        gpustarts[(-(-f.nf // 128), f.ndms), (128, 1)](
+            out, cuda.to_device(f.dms), cuda.to_device(f.perdmshifts), f.j0, cuda.to_device(lo), ntc
+        )
+        ref = (np.int64(f.j0) + f.allshifts - lo[None, :]) % ntc
+        assert np.array_equal(out.copy_to_host(), ref)

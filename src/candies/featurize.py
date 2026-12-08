@@ -462,30 +462,88 @@ def gpucalcdmt(Y, E, starts, i0, nf, td):
 
 
 @cuda.jit(cache=True)
-def gpustarts(starts, dms, perdmshifts, j0, nt):
+def gpustarts(starts, dms, perdmshifts, j0, lo, ntc):
     """
-    starts[kk, ii] = (j0 + int32(dms[kk] * perdmshifts[ii])) % nt, as
-    `Featurizer.starts(Featurizer.allshifts)` computes on the host. A single
-    float64 multiply, truncated, rounds the same on the GPU as on any CPU, and
-    the kernel is compiled without fastmath so that nothing else changes it.
+    starts[kk, ii] = (j0 + int32(dms[kk] * perdmshifts[ii]) - lo[ii]) % ntc:
+    the window starts of `Featurizer.starts(Featurizer.allshifts)`, relative to
+    each channel's copied window (see `gpulayout`). A single float64 multiply,
+    truncated, rounds the same on the GPU as on any CPU, and the kernel is
+    compiled without fastmath so that nothing else changes it.
     """
     ii, kk = cuda.grid(2)  # type: ignore
     if (kk < starts.shape[0]) and (ii < starts.shape[1]):
-        starts[kk, ii] = (j0 + np.int32(dms[kk] * perdmshifts[ii])) % nt
+        starts[kk, ii] = (j0 + np.int32(dms[kk] * perdmshifts[ii]) - lo[ii]) % ntc
+
+
+# Only part of each channel is copied to the GPU. With zoom, the windows that
+# the kernels read in channel ii lie within [lo[ii], lo[ii] + ntc), where lo is
+# the start at the lowest trial DM and ntc spans the shift range plus 256 * td
+# samples: often a small fraction of the slice. `gpucompact` gathers these
+# windows (wrapping, as the kernels would) into an (nf, ntc) array, and the
+# starts are taken relative to lo, so the kernels sum the same samples.
+
+
+def gpulayout(f: "Featurizer") -> tuple[np.ndarray, int]:
+    """
+    Per-channel window offsets `lo` and width `ntc` for the copy to the GPU.
+    When the windows would not be shorter than the slice, the whole slice is
+    copied (lo = 0, ntc = nt). Shifts grow with DM, so the extremes are those
+    of the first and last trial DMs, computed exactly as `allshifts` does.
+    """
+    p = f.perdmshifts
+    lo = np.int64(f.j0) + (f.dms[0] * p).astype(np.int32)
+    hi = np.int64(f.j0) + (f.dms[-1] * p).astype(np.int32)
+    ntc = int((hi - lo).max()) + 256 * f.td
+    if ntc >= f.nt:
+        return np.zeros(f.nf, dtype=np.int64), f.nt
+    return lo, ntc
+
+
+@njit(cache=True, boundscheck=False)
+def gpucompact(out, X, lo):
+    """
+    out[ii, w] = X[ii, (lo[ii] + w) % nt], for w in [0, ntc) and ntc <= nt.
+    """
+    nt = X.shape[1]
+    ntc = out.shape[1]
+    for ii in range(X.shape[0]):
+        a = lo[ii] % nt
+        n1 = min(ntc, nt - a)
+        out[ii, :n1] = X[ii, a : a + n1]
+        out[ii, n1:] = X[ii, : ntc - n1]
+
+
+_pinned: dict[np.dtype, np.ndarray] = {}
+
+
+def gpupinned(shape: tuple[int, int], dtype: np.dtype) -> np.ndarray:
+    """
+    A page-locked host buffer, reused across candidates (each run synchronises
+    before returning) and grown as needed, so copies to the GPU run at full
+    speed without a pinned allocation per candidate.
+    """
+    n = shape[0] * shape[1]
+    buf = _pinned.get(dtype)
+    if (buf is None) or (buf.size < n):
+        buf = cuda.pinned_array(
+            max(n, int(1.5 * buf.size) if buf is not None else n), dtype=dtype
+        )
+        _pinned[dtype] = buf
+    return buf[:n].reshape(shape)
 
 
 def gpuzeroof(X: np.ndarray) -> np.float32 | np.float64:
     return np.float32(0) if X.dtype.itemsize == 1 else np.float64(0)
 
 
-def gpudata(X: np.ndarray) -> np.ndarray:
+def gpudtype(X: np.ndarray) -> np.dtype:
     """
-    Data to copy to the GPU: integer samples keep their (small) dtype, anything
-    else (e.g. median-padded float64 slices) is sent as float32.
+    Type of the data copied to the GPU: integer samples keep their (small)
+    dtype, anything else (e.g. median-padded float64 slices) is sent as float32.
     """
     if np.issubdtype(X.dtype, np.integer):
-        return np.ascontiguousarray(X)
-    return np.ascontiguousarray(X, dtype=np.float32)
+        return X.dtype
+    return np.dtype(np.float32)
 
 
 _gpuid: int | None = None
@@ -499,6 +557,7 @@ def gpuselect(gpuid: int) -> None:
     global _gpuid
     if _gpuid != gpuid:
         if _gpuid is not None:
+            _pinned.clear()
             cuda.close()
         cuda.select_device(gpuid)
         _gpuid = gpuid
@@ -556,22 +615,31 @@ class GPUFeaturizer(Featurizer):
         gpuselect(self.gpuid)
         stream = cuda.stream()
 
-        data = gpudata(self.data)
+        lo, ntc = gpulayout(self)
+        data = gpupinned((self.nf, ntc), gpudtype(self.data))
+        gpucompact(data, self.data, lo)
         zero = gpuzeroof(data)
         datadevice = cuda.to_device(data, stream=stream)
-        startsdevice = cuda.to_device(self.starts(self.shifts), stream=stream)
+        starts = (np.int64(self.j0) + self.shifts - lo) % ntc
+        startsdevice = cuda.to_device(starts.astype(np.int32), stream=stream)
+        lodevice = cuda.to_device(lo, stream=stream)
         dmsdevice = cuda.to_device(self.dms, stream=stream)
         perdmshiftsdevice = cuda.to_device(self.perdmshifts, stream=stream)
-        allstartsdevice = cuda.device_array((self.ndms, self.nf), dtype=np.int32, stream=stream)  # type: ignore
+        allstartsdevice = cuda.device_array(
+            (self.ndms, self.nf), dtype=np.int32, stream=stream
+        )  # type: ignore
         gpustarts[(-(-self.nf // 128), self.ndms), (128, 1), stream](  # type: ignore
             allstartsdevice,
             dmsdevice,
             perdmshiftsdevice,
             self.j0,
-            self.nt,
+            lodevice,
+            ntc,
         )
         ddcropped = cuda.device_array((256, 256), dtype=np.float32, stream=stream)  # type: ignore
-        dmtcropped = cuda.to_device(np.zeros((256, 256), dtype=zero.dtype), stream=stream)
+        dmtcropped = cuda.to_device(
+            np.zeros((256, 256), dtype=zero.dtype), stream=stream
+        )
 
         threads = (32, 8)
         blocks = (256 // threads[0], 256 // threads[1])
@@ -593,9 +661,11 @@ class GPUFeaturizer(Featurizer):
             )
         else:
             # Boxcar sums for `nc` channels at a time, in at most ~2**24 elements.
-            nm = (self.nt - 1) // self.td + 256
+            nm = (ntc - 1) // self.td + 256
             nc = max(1, min(self.nf, 2**24 // (self.td * nm)))
-            boxcars = cuda.device_array((nc, self.td, nm), dtype=zero.dtype, stream=stream)  # type: ignore
+            boxcars = cuda.device_array(
+                (nc, self.td, nm), dtype=zero.dtype, stream=stream
+            )  # type: ignore
             bcthreads = (32, 8)
             bcblocks = (-(-nm // bcthreads[0]), -(-nc // bcthreads[1]))
             for i0 in range(0, self.nf, nc):
