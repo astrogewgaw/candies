@@ -1,1 +1,1 @@
-{"regressions": []}
+{"regressions": [["bench_featurize.Stages.time_allshifts", "graphs/branch-dev/machine-gha-ubuntu-latest/python-3.12/bench_featurize.Stages.time_allshifts.json", {}, null, 0.0006979374999787069, 0.0006533554999634816, [[null, 148, 0.0006533554999634816, 0.0006979374999787069]]]]}
