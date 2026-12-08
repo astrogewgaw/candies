@@ -128,3 +128,18 @@ def test_gpu_parity(datadir, nt, wbin, dm, dtype):
     assert cpu.dmtransform is not None and gpu.dmtransform is not None
     assert np.allclose(cpu.dedispersed.data, gpu.dedispersed.data, atol=1e-5)
     assert np.allclose(cpu.dmtransform.data, gpu.dmtransform.data, atol=1e-5)
+
+
+@pytest.mark.skipif(not cuda.is_available(), reason="CUDA is not available.")
+@pytest.mark.parametrize(("nt", "wbin", "dm", "dtype"), CASES)
+@pytest.mark.parametrize("zoom", [True, False])
+def test_gpu_starts(datadir, nt, wbin, dm, dtype, zoom):
+    from candies.featurize import gpuselect, gpustarts
+
+    f = Featurizer["GPU"](randomcandy(datadir, nt, wbin, dm, dtype), gpuid=0, zoom=zoom)
+    gpuselect(0)
+    out = cuda.device_array((f.ndms, f.nf), dtype=np.int32)
+    gpustarts[(-(-f.nf // 128), f.ndms), (128, 1)](
+        out, cuda.to_device(f.dms), cuda.to_device(f.perdmshifts), f.j0, f.nt
+    )
+    assert np.array_equal(out.copy_to_host(), f.starts(f.allshifts))

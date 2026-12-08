@@ -461,6 +461,19 @@ def gpucalcdmt(Y, E, starts, i0, nf, td):
         Y[kk, jjy] = acc
 
 
+@cuda.jit(cache=True)
+def gpustarts(starts, dms, perdmshifts, j0, nt):
+    """
+    starts[kk, ii] = (j0 + int32(dms[kk] * perdmshifts[ii])) % nt, as
+    `Featurizer.starts(Featurizer.allshifts)` computes on the host. A single
+    float64 multiply, truncated, rounds the same on the GPU as on any CPU, and
+    the kernel is compiled without fastmath so that nothing else changes it.
+    """
+    ii, kk = cuda.grid(2)  # type: ignore
+    if (kk < starts.shape[0]) and (ii < starts.shape[1]):
+        starts[kk, ii] = (j0 + np.int32(dms[kk] * perdmshifts[ii])) % nt
+
+
 def gpuzeroof(X: np.ndarray) -> np.float32 | np.float64:
     return np.float32(0) if X.dtype.itemsize == 1 else np.float64(0)
 
@@ -547,7 +560,16 @@ class GPUFeaturizer(Featurizer):
         zero = gpuzeroof(data)
         datadevice = cuda.to_device(data, stream=stream)
         startsdevice = cuda.to_device(self.starts(self.shifts), stream=stream)
-        allstartsdevice = cuda.to_device(self.starts(self.allshifts), stream=stream)
+        dmsdevice = cuda.to_device(self.dms, stream=stream)
+        perdmshiftsdevice = cuda.to_device(self.perdmshifts, stream=stream)
+        allstartsdevice = cuda.device_array((self.ndms, self.nf), dtype=np.int32, stream=stream)  # type: ignore
+        gpustarts[(-(-self.nf // 128), self.ndms), (128, 1), stream](  # type: ignore
+            allstartsdevice,
+            dmsdevice,
+            perdmshiftsdevice,
+            self.j0,
+            self.nt,
+        )
         ddcropped = cuda.device_array((256, 256), dtype=np.float32, stream=stream)  # type: ignore
         dmtcropped = cuda.to_device(np.zeros((256, 256), dtype=zero.dtype), stream=stream)
 
