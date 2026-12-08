@@ -389,6 +389,32 @@ def gpucalcdd(Y, X, starts, td, fd, zero):
         Y[iiy, jjy] = acc
 
 
+@cuda.jit(cache=True, fastmath=True)
+def gpucalcdmtdirect(Y, X, starts, td, zero):
+    """
+    The DM transform without boxcar sums, for small td: each thread reads td
+    samples per channel. `starts` are wrapped.
+    """
+    nf = X.shape[0]
+    nt = X.shape[1]
+    jjy, kk = cuda.grid(2)  # type: ignore
+    if (kk < Y.shape[0]) and (jjy < Y.shape[1]):
+        acc = zero
+        for ii in range(nf):
+            jj = starts[kk, ii] + jjy * td
+            for qq in range(td):
+                jjx = jj + qq
+                if jjx >= nt:
+                    jjx -= nt
+                acc += X[ii, jjx]
+        Y[kk, jjy] = acc
+
+
+# Below this td, the direct GPU kernel beats building boxcar sums (measured on
+# an RTX 3080 Ti and a TITAN V, with 4096 channels and ~22500 samples).
+GPUBOXCARMINTD = 4
+
+
 # The GPU DM transform uses the same phase-ordered boxcar sums as the CPU one,
 # for a chunk of `nc` channels at a time: E[ic, r, m] = B_{i0 + ic}[m * td + r].
 # Here the starts are wrapped, so m runs up to (nt - 1) // td + 256. One thread
@@ -525,11 +551,6 @@ class GPUFeaturizer(Featurizer):
         ddcropped = cuda.device_array((256, 256), dtype=np.float32, stream=stream)  # type: ignore
         dmtcropped = cuda.to_device(np.zeros((256, 256), dtype=zero.dtype), stream=stream)
 
-        # Boxcar sums for `nc` channels at a time, in at most ~2**24 elements.
-        nm = (self.nt - 1) // self.td + 256
-        nc = max(1, min(self.nf, 2**24 // (self.td * nm)))
-        boxcars = cuda.device_array((nc, self.td, nm), dtype=zero.dtype, stream=stream)  # type: ignore
-
         threads = (32, 8)
         blocks = (256 // threads[0], 256 // threads[1])
         gpucalcdd[blocks, threads, stream](  # type: ignore
@@ -540,24 +561,37 @@ class GPUFeaturizer(Featurizer):
             self.fd,
             zero,
         )
-        bcthreads = (32, 8)
-        bcblocks = (-(-nm // bcthreads[0]), -(-nc // bcthreads[1]))
-        for i0 in range(0, self.nf, nc):
-            gpuboxcar[bcblocks, bcthreads, stream](  # type: ignore
-                boxcars,
+        if self.td < GPUBOXCARMINTD:
+            gpucalcdmtdirect[blocks, threads, stream](  # type: ignore
+                dmtcropped,
                 datadevice,
-                i0,
+                allstartsdevice,
                 self.td,
                 zero,
             )
-            gpucalcdmt[blocks, threads, stream](  # type: ignore
-                dmtcropped,
-                boxcars,
-                allstartsdevice,
-                i0,
-                self.nf,
-                self.td,
-            )
+        else:
+            # Boxcar sums for `nc` channels at a time, in at most ~2**24 elements.
+            nm = (self.nt - 1) // self.td + 256
+            nc = max(1, min(self.nf, 2**24 // (self.td * nm)))
+            boxcars = cuda.device_array((nc, self.td, nm), dtype=zero.dtype, stream=stream)  # type: ignore
+            bcthreads = (32, 8)
+            bcblocks = (-(-nm // bcthreads[0]), -(-nc // bcthreads[1]))
+            for i0 in range(0, self.nf, nc):
+                gpuboxcar[bcblocks, bcthreads, stream](  # type: ignore
+                    boxcars,
+                    datadevice,
+                    i0,
+                    self.td,
+                    zero,
+                )
+                gpucalcdmt[blocks, threads, stream](  # type: ignore
+                    dmtcropped,
+                    boxcars,
+                    allstartsdevice,
+                    i0,
+                    self.nf,
+                    self.td,
+                )
         dd = ddcropped.copy_to_host(stream=stream)  # type: ignore
         dmt = dmtcropped.copy_to_host(stream=stream)  # type: ignore
         stream.synchronize()
