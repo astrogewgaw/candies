@@ -6,7 +6,6 @@ import numpy as np
 from autoregistry import Registry
 from joblib import Parallel, delayed
 from numba import cuda, njit
-from scipy.signal import detrend
 
 from candies.base import (
     Candies,
@@ -20,18 +19,66 @@ from candies.interfaces import Interface
 from candies.logging import log
 
 
+@njit(cache=True, boundscheck=False)
+def finite(x: float) -> float:
+    """
+    As `np.nan_to_num` does for one value: NaN -> 0, +-inf -> +-max float64.
+    """
+    if np.isnan(x):
+        return 0.0
+    if np.isinf(x):
+        return 1.7976931348623157e308 if x > 0 else -1.7976931348623157e308
+    return x
+
+
+@njit(cache=True, boundscheck=False, error_model="numpy")
+def znorm2d(X: np.ndarray) -> np.ndarray:
+    nr, nc = X.shape
+    Y = np.empty((nr, nc), dtype=np.float64)
+    # Remove each row's least-squares line, as `scipy.signal.detrend` does.
+    tm = (nc - 1) / 2.0
+    stt = 0.0
+    for jj in range(nc):
+        stt += (jj - tm) * (jj - tm)
+    for ii in range(nr):
+        ym = 0.0
+        for jj in range(nc):
+            ym += finite(X[ii, jj])
+        ym /= nc
+        sty = 0.0
+        for jj in range(nc):
+            sty += (jj - tm) * (finite(X[ii, jj]) - ym)
+        b = sty / stt
+        for jj in range(nc):
+            Y[ii, jj] = finite(X[ii, jj]) - ym - b * (jj - tm)
+    Y -= np.median(Y)
+    mu = 0.0
+    for ii in range(nr):
+        for jj in range(nc):
+            mu += Y[ii, jj]
+    mu /= nr * nc
+    var = 0.0
+    for ii in range(nr):
+        for jj in range(nc):
+            var += (Y[ii, jj] - mu) * (Y[ii, jj] - mu)
+    sd = np.sqrt(var / (nr * nc))
+    Z = np.empty((nr, nc), dtype=np.float32)
+    for ii in range(nr):
+        for jj in range(nc):
+            Z[ii, jj] = finite(Y[ii, jj] / sd)
+    return Z
+
+
 def znorm(X: np.ndarray) -> np.ndarray:
-    # Normalise in float64 and return float32. `detrend` goes through LAPACK,
-    # whose OpenBLAS kernels differ by CPU. In float32 that changes the output
-    # by up to ~2e-5; in float64 the difference vanishes when rounding to
-    # float32, so the features are the same on every CPU.
-    X = X.astype(np.float64)
-    X = np.nan_to_num(X)
-    X = detrend(X)
-    X = X - np.median(X)
-    X = X / np.std(X)
-    X = np.nan_to_num(X)
-    return X.astype(np.float32)
+    """
+    Detrend each row (along time), subtract the median, divide by the standard
+    deviation; in float64, returning float32. This is compiled without
+    fastmath and sums in a fixed order, so it gives the same result on every
+    CPU (scipy's `detrend` goes through LAPACK, and numpy's reductions through
+    SIMD code, both of which differ between CPUs).
+    """
+    X = np.asarray(X, dtype=np.float64)
+    return znorm2d(np.ascontiguousarray(X.reshape(-1, X.shape[-1]))).reshape(X.shape)
 
 
 @dataclass
@@ -525,9 +572,8 @@ def gpupinned(shape: tuple[int, int], dtype: np.dtype) -> np.ndarray:
     n = shape[0] * shape[1]
     buf = _pinned.get(dtype)
     if (buf is None) or (buf.size < n):
-        buf = cuda.pinned_array(
-            max(n, int(1.5 * buf.size) if buf is not None else n), dtype=dtype
-        )
+        size = max(n, int(1.5 * buf.size)) if buf is not None else n
+        buf = cuda.pinned_array(size, dtype=dtype)  # type: ignore
         _pinned[dtype] = buf
     return buf[:n].reshape(shape)
 
@@ -626,8 +672,10 @@ class GPUFeaturizer(Featurizer):
         dmsdevice = cuda.to_device(self.dms, stream=stream)
         perdmshiftsdevice = cuda.to_device(self.perdmshifts, stream=stream)
         allstartsdevice = cuda.device_array(
-            (self.ndms, self.nf), dtype=np.int32, stream=stream
-        )  # type: ignore
+            (self.ndms, self.nf),
+            dtype=np.int32,  # type: ignore
+            stream=stream,
+        )
         gpustarts[(-(-self.nf // 128), self.ndms), (128, 1), stream](  # type: ignore
             allstartsdevice,
             dmsdevice,
@@ -664,8 +712,10 @@ class GPUFeaturizer(Featurizer):
             nm = (ntc - 1) // self.td + 256
             nc = max(1, min(self.nf, 2**24 // (self.td * nm)))
             boxcars = cuda.device_array(
-                (nc, self.td, nm), dtype=zero.dtype, stream=stream
-            )  # type: ignore
+                (nc, self.td, nm),
+                dtype=zero.dtype,  # type: ignore
+                stream=stream,
+            )
             bcthreads = (32, 8)
             bcblocks = (-(-nm // bcthreads[0]), -(-nc // bcthreads[1]))
             for i0 in range(0, self.nf, nc):

@@ -155,8 +155,16 @@ def test_gpu_layout(datadir, nt, wbin, dm, dtype, zoom):
     s1 = ((np.int64(f.j0) + f.shifts - lo) % ntc).astype(np.int32)
     s2 = ((np.int64(f.j0) + f.allshifts - lo[None, :]) % ntc).astype(np.int32)
     for calc, sc, sx in [
-        (lambda Y, X, s, acc: cpucalcdd(Y, X, s, f.td, f.fd, acc), s1, f.starts(f.shifts)),
-        (lambda Y, X, s, acc: cpucalcdmtdirect(Y, X, s, f.td, acc), s2, f.starts(f.allshifts)),
+        (
+            lambda Y, X, s, acc: cpucalcdd(Y, X, s, f.td, f.fd, acc),
+            s1,
+            f.starts(f.shifts),
+        ),
+        (
+            lambda Y, X, s, acc: cpucalcdmtdirect(Y, X, s, f.td, acc),
+            s2,
+            f.starts(f.allshifts),
+        ),
     ]:
         Yc = np.zeros((256, 256), dtype=np.float32)
         Yx = np.zeros((256, 256), dtype=np.float32)
@@ -173,11 +181,16 @@ def test_gpu_starts(datadir, nt, wbin, dm, dtype, zoom):
 
     f = Featurizer["GPU"](randomcandy(datadir, nt, wbin, dm, dtype), gpuid=0, zoom=zoom)
     gpuselect(0)
-    lo, ntc = gpulayout(f)
-    for lo, ntc in [(np.zeros(f.nf, dtype=np.int64), f.nt), (lo, ntc)]:
-        out = cuda.device_array((f.ndms, f.nf), dtype=np.int32)
-        gpustarts[(-(-f.nf // 128), f.ndms), (128, 1)](
-            out, cuda.to_device(f.dms), cuda.to_device(f.perdmshifts), f.j0, cuda.to_device(lo), ntc
+    whole = (np.zeros(f.nf, dtype=np.int64), f.nt)
+    for lo, ntc in [whole, gpulayout(f)]:
+        out = cuda.device_array((f.ndms, f.nf), dtype=np.int32)  # type: ignore
+        gpustarts[(-(-f.nf // 128), f.ndms), (128, 1)](  # type: ignore
+            out,
+            cuda.to_device(f.dms),
+            cuda.to_device(f.perdmshifts),
+            f.j0,
+            cuda.to_device(lo),
+            ntc,
         )
         ref = (np.int64(f.j0) + f.allshifts - lo[None, :]) % ntc
         assert np.array_equal(out.copy_to_host(), ref)
