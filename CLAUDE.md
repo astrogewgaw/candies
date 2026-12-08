@@ -64,8 +64,8 @@ Each command module imports its heavy dependencies **inside the function body**.
   - `GMRTFile` reads a raw GMRT file with a sidecar `.hdr` text header.
   - `SPOTLIGHTLive` is a `LiveInterface` that reads from the SPOTLIGHT ring buffer. It is only importable when the optional `shazam` package is installed; see `OptDeps` in `__init__.py`.
   - Each interface's `slice(candy)` attaches a `Slice` to the candy and merges the header into `candy.extras`. Windows that run past the file edges are padded with per-channel medians.
-- **`featurize.py`**: `Featurizer` is an autoregistry dataclass with two implementations. `CPUFeaturizer` uses numba `@njit` kernels. `GPUFeaturizer` uses numba CUDA kernels with atomics.
-  - Both downsample in frequency to 256 channels (`fd = nf // 256`) and in time by `td = max(1, wbin // 2)`. The kernels compute only the central 256 output samples, then apply `znorm`: detrend, subtract the median, and divide by the standard deviation, in float64, returning float32.
+- **`featurize.py`**: `Featurizer` is an autoregistry dataclass with two implementations. `CPUFeaturizer` uses numba `@njit` kernels. `GPUFeaturizer` uses numba CUDA kernels with one thread per output pixel and no atomics.
+  - Both downsample in frequency to 256 channels (`fd = nf // 256`) and in time by `td = max(1, wbin // 2)`. The kernels compute only the central 256 output samples. When `td > 1`, the DM transform first builds per-channel boxcar sums of width `td`, stored by phase (`cpuboxcar` / `gpuboxcar`), so that its cost does not grow with `td`; the CPU path keeps the direct kernel for `td == 1`. Both then apply `znorm`: detrend, subtract the median, and divide by the standard deviation, in float64, returning float32.
   - With `zoom=True`, the DM range is `dm ± deltadm`, where `deltadm` is derived from the S/N-loss criterion (`snratio`). Otherwise the range is `0..2·dm`.
   - `featurize()` fans out over candidates with joblib.
   - The dispersion constant is `4.1488064239e3` (MHz² s). Frequencies always run from `fh` down to `fl`.

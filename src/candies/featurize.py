@@ -253,7 +253,11 @@ def cpucalcdd(Y, X, starts, td, fd, acc):
 
 
 @njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
-def cpucalcdmt(Y, X, starts, td, acc):
+def cpucalcdmtdirect(Y, X, starts, td, acc):
+    """
+    The DM transform without boxcar sums, for td = 1, where they would only
+    copy each row. `starts` are wrapped, as for `cpucalcdd`.
+    """
     nf = X.shape[0]
     for kk in range(Y.shape[0]):
         acc[:] = 0
@@ -262,14 +266,102 @@ def cpucalcdmt(Y, X, starts, td, acc):
         cpufold(Y, kk, acc, td)
 
 
+# The DM transform uses boxcar sums: B[p] = sum(X[ii, (p + q) % nt]) over
+# q in [0, td), for every position p that some DM's window touches. Output
+# column `jjy` for a window starting at `s` is then B[s + jjy * td], so the
+# per-pixel cost no longer grows with td. B is stored by phase,
+# E[r, m] = B[(mlo + m) * td + r], so that the 256 values one DM needs,
+# E[s % td, s // td - mlo + jjy], are contiguous and the adds vectorise.
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+def cpuboxcar(E, X, ii, p0, td, nm, zero):
+    """
+    E[r, m] = sum(X[ii, (p0 + m * td + r + q) % nt] for q in [0, td)), for r in
+    [0, td) and m in [0, nm), as one running sum. The sum is exact for integer
+    data, and for median-padded data (multiples of 0.5) in float64.
+    """
+    nt = X.shape[1]
+    a = p0 % nt
+    b = a
+    acc = zero
+    for _ in range(td):
+        acc += X[ii, b]
+        b += 1
+        if b == nt:
+            b = 0
+    for m in range(nm):
+        for r in range(td):
+            E[r, m] = acc
+            acc += X[ii, b]
+            acc -= X[ii, a]
+            a += 1
+            if a == nt:
+                a = 0
+            b += 1
+            if b == nt:
+                b = 0
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+def cpucalcdmt(Y, X, starts, td, E, Yacc):
+    """
+    Y[kk, jjy] = sum over channels ii of B_ii[starts[kk, ii] + jjy * td]. The
+    starts here are not wrapped, so that a channel's windows span only the
+    range of its shifts; B is periodic in nt, so the result is the same.
+    """
+    nf = X.shape[0]
+    ndms, nw = Y.shape
+    zero = Yacc.dtype.type(0)
+    Yacc[:] = 0
+    for ii in range(nf):
+        lo = starts[0, ii]
+        hi = lo
+        for kk in range(1, ndms):
+            lo = min(lo, starts[kk, ii])
+            hi = max(hi, starts[kk, ii])
+        mlo = lo // td
+        nm = hi // td - mlo + nw
+        cpuboxcar(E, X, ii, mlo * td, td, nm, zero)
+        for kk in range(ndms):
+            s = starts[kk, ii]
+            row = E[s % td, s // td - mlo : s // td - mlo + nw]
+            yrow = Yacc[kk]
+            for jjy in range(nw):
+                yrow[jjy] += row[jjy]
+    for kk in range(ndms):
+        for jjy in range(nw):
+            Y[kk, jjy] = Yacc[kk, jjy]
+
+
 def cpuacc(X: np.ndarray, td: int) -> np.ndarray:
     """
-    Row accumulator for the CPU kernels. Sums of up to 4096 8-bit samples are
-    exact in float32 (< 2**24), so the cheaper type is used for them. Anything
-    else is accumulated in float64.
+    Row accumulator for the dedispersion kernel. Sums of up to 4096 8-bit
+    samples are exact in float32 (< 2**24), so the cheaper type is used for
+    them. Anything else is accumulated in float64.
     """
     dtype = np.float32 if X.dtype.itemsize == 1 else np.float64
     return np.zeros(256 * td, dtype=dtype)
+
+
+def cpudmtacc(X: np.ndarray, td: int) -> type:
+    """
+    Accumulator type for the DM transform. Integer data uses int32 (twice as
+    many lanes as float64) when no sum over td samples and all channels can
+    overflow it. Anything else is accumulated in float64.
+    """
+    if np.issubdtype(X.dtype, np.integer):
+        info = np.iinfo(X.dtype)
+        if max(-int(info.min), int(info.max)) * td * X.shape[0] < 2**31:
+            return np.int32
+    return np.float64
+
+
+def cpuboxcarsize(starts: np.ndarray, td: int) -> int:
+    """
+    Largest number of phase columns `nm` that `cpucalcdmt` needs for a channel.
+    """
+    return int((starts.max(axis=0) // td - starts.min(axis=0) // td).max()) + 256
 
 
 # The GPU kernels use one thread per output pixel, with no atomics. `jjy` is the
@@ -297,20 +389,49 @@ def gpucalcdd(Y, X, starts, td, fd, zero):
         Y[iiy, jjy] = acc
 
 
+# The GPU DM transform uses the same phase-ordered boxcar sums as the CPU one,
+# for a chunk of `nc` channels at a time: E[ic, r, m] = B_{i0 + ic}[m * td + r].
+# Here the starts are wrapped, so m runs up to (nt - 1) // td + 256. One thread
+# computes the column m of every phase with a running sum (writes coalesce
+# across m). The DMT kernel then reads E[ic, s % td, s // td + jjy], which is
+# contiguous across a warp, once per channel instead of td times.
+
+
 @cuda.jit(cache=True, fastmath=True)
-def gpucalcdmt(Y, X, starts, td, zero):
+def gpuboxcar(E, X, i0, td, zero):
     nf = X.shape[0]
     nt = X.shape[1]
+    m, ic = cuda.grid(2)  # type: ignore
+    ii = i0 + ic
+    if (ic < E.shape[0]) and (m < E.shape[2]) and (ii < nf):
+        a = (m * td) % nt
+        b = a
+        acc = zero
+        for _ in range(td):
+            acc += X[ii, b]
+            b += 1
+            if b >= nt:
+                b -= nt
+        for r in range(td):
+            E[ic, r, m] = acc
+            acc += X[ii, b]
+            acc -= X[ii, a]
+            a += 1
+            if a >= nt:
+                a -= nt
+            b += 1
+            if b >= nt:
+                b -= nt
+
+
+@cuda.jit(cache=True, fastmath=True)
+def gpucalcdmt(Y, E, starts, i0, nf, td):
     jjy, kk = cuda.grid(2)  # type: ignore
     if (kk < Y.shape[0]) and (jjy < Y.shape[1]):
-        acc = zero
-        for ii in range(nf):
-            jj = starts[kk, ii] + jjy * td
-            for qq in range(td):
-                jjx = jj + qq
-                if jjx >= nt:
-                    jjx -= nt
-                acc += X[ii, jjx]
+        acc = Y[kk, jjy]
+        for ic in range(min(E.shape[0], nf - i0)):
+            s = starts[kk, i0 + ic]
+            acc += E[ic, s % td, s // td + jjy]
         Y[kk, jjy] = acc
 
 
@@ -351,7 +472,16 @@ class CPUFeaturizer(Featurizer):
         dmtcropped = np.zeros((256, 256), dtype=np.float32)
         acc = cpuacc(self.data, self.td)
         cpucalcdd(ddcropped, self.data, self.starts(self.shifts), self.td, self.fd, acc)
-        cpucalcdmt(dmtcropped, self.data, self.starts(self.allshifts), self.td, acc)
+
+        if self.td == 1:
+            allstarts = self.starts(self.allshifts)
+            cpucalcdmtdirect(dmtcropped, self.data, allstarts, self.td, acc)
+        else:
+            dtype = cpudmtacc(self.data, self.td)
+            allstarts = np.int64(self.j0) + self.allshifts
+            E = np.empty((self.td, cpuboxcarsize(allstarts, self.td)), dtype=dtype)
+            Yacc = np.empty((256, 256), dtype=dtype)
+            cpucalcdmt(dmtcropped, self.data, allstarts, self.td, E, Yacc)
 
         self.candy.dedispersed = Dedispersed(
             nt=256,
@@ -393,7 +523,12 @@ class GPUFeaturizer(Featurizer):
         startsdevice = cuda.to_device(self.starts(self.shifts), stream=stream)
         allstartsdevice = cuda.to_device(self.starts(self.allshifts), stream=stream)
         ddcropped = cuda.device_array((256, 256), dtype=np.float32, stream=stream)  # type: ignore
-        dmtcropped = cuda.device_array((256, 256), dtype=np.float32, stream=stream)  # type: ignore
+        dmtcropped = cuda.to_device(np.zeros((256, 256), dtype=zero.dtype), stream=stream)
+
+        # Boxcar sums for `nc` channels at a time, in at most ~2**24 elements.
+        nm = (self.nt - 1) // self.td + 256
+        nc = max(1, min(self.nf, 2**24 // (self.td * nm)))
+        boxcars = cuda.device_array((nc, self.td, nm), dtype=zero.dtype, stream=stream)  # type: ignore
 
         threads = (32, 8)
         blocks = (256 // threads[0], 256 // threads[1])
@@ -405,16 +540,28 @@ class GPUFeaturizer(Featurizer):
             self.fd,
             zero,
         )
-        gpucalcdmt[blocks, threads, stream](  # type: ignore
-            dmtcropped,
-            datadevice,
-            allstartsdevice,
-            self.td,
-            zero,
-        )
+        bcthreads = (32, 8)
+        bcblocks = (-(-nm // bcthreads[0]), -(-nc // bcthreads[1]))
+        for i0 in range(0, self.nf, nc):
+            gpuboxcar[bcblocks, bcthreads, stream](  # type: ignore
+                boxcars,
+                datadevice,
+                i0,
+                self.td,
+                zero,
+            )
+            gpucalcdmt[blocks, threads, stream](  # type: ignore
+                dmtcropped,
+                boxcars,
+                allstartsdevice,
+                i0,
+                self.nf,
+                self.td,
+            )
         dd = ddcropped.copy_to_host(stream=stream)  # type: ignore
         dmt = dmtcropped.copy_to_host(stream=stream)  # type: ignore
         stream.synchronize()
+        dmt = dmt.astype(np.float32)
 
         self.candy.dedispersed = Dedispersed(
             nt=256,
