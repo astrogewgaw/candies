@@ -38,3 +38,11 @@ default:
 @test: && clean
     @echo "Testing..."
     pytest -vvv
+
+# Benchmark the current commit.
+@bench:
+    asv run HEAD^!
+
+# Compare the current commit against dev.
+@bench-compare:
+    asv continuous dev HEAD

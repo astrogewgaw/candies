@@ -52,6 +52,10 @@ dependencies = [
   "typing_extensions>=4.10.0",
 ]
 
+[project.optional-dependencies]
+test = ["pytest"]
+bench = ["asv", "virtualenv"]
+
 [project.urls]
 Source = "https://github.com/astrogewgaw/candies"
 Homepage = "https://github.com/astrogewgaw/candies"

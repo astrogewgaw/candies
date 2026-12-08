@@ -107,6 +107,25 @@ These open questions block some of the fixes below. Record each answer here, the
   *Fix:* `wbin = int(float(row["width"]) / hdr["tsamp"])`, which also reuses `hdr` instead of reading the header a second time.
   *Fixed and verified:* a synthetic TransientX row at `tstart + 2 s` loads with `t0 = 2.0 s` (to within float64 MJD precision, about 1e-6 s) and the right `wbin`.
 
+## Found while optimising the featurizer (`perf/featurize`)
+
+- [x] **The featurizer kernels write out of bounds when `nt % td != 0`.**
+  `featurize.py` (`calcdd` / `calcdmt`, CPU and GPU)
+  `jjy = jj // td` reaches `ntred` for the last `nt % td` samples. With `boundscheck=False` on the CPU, and with no bounds checks on the GPU, the kernels then write into column 0 of the next row, or past the end of the buffer. When `ntred == 256` the crop starts at column 0, so the corrupted values end up in the features. `test_cpu_oracle[4099-32-...]` reproduces this.
+  *Fixed:* the kernels now compute only the central 256 output samples, so the output index cannot reach `ntred`.
+
+- [x] **GPU accumulators are never zeroed.**
+  `featurize.py` (`GPUFeaturizer.run`)
+  `cuda.device_array` returns uninitialised memory, like `np.empty`, but `calcdd` / `calcdmt` accumulate into it with `atomic.add`. The `cuda.close()` after every candidate probably hid this, because fresh contexts tend to hand back zeroed memory.
+  *Fixed:* the outputs were first zeroed by a kernel. The kernels have since been rewritten to use one thread per output pixel, with no atomics, so every output is written exactly once. The context is now kept alive between candidates.
+
+- [x] **The features depend on the CPU.**
+  `featurize.py` (`perdmshifts` / `allshifts`, `znorm`)
+  `test_featurize::test_cpu` passed or failed depending on which GitHub runner it got, with the same package versions (PR #10). There were two causes:
+  1. `znorm` normalised in float32. `detrend` goes through LAPACK, whose OpenBLAS kernels differ by CPU. Forcing `OPENBLAS_CORETYPE` to Haswell, Zen, Sandybridge or Prescott changed the features by up to 2e-5 and failed `np.allclose`. This was the cause of the CI failures.
+  2. The shifts were computed in float32 with `freqs**-2`. NumPy's SIMD `power` can round the last bit differently from correctly rounded arithmetic, and truncating to integers turns that into one-sample shifts.
+  *Fixed:* `znorm` now computes in float64 and returns float32. All OpenBLAS core types now match to within one float32 bit. The shifts are computed in float64 using only `+ - * /`. `tests/data/test.h5` was regenerated on 2026-12-01. Compared with the previous reference, `data_freq_time` changed by at most 5e-6, and `data_dm_time` changed in 20 of 256 DM rows (shifts), by at most 0.0198, with correlation 0.99999997. All attributes are identical, and `test_classify` still gives a probability of 0.997.
+
 ## Medium priority: wrong metadata and silent misbehaviour
 
 - [x] **`Slice.load` (`.h5`) reads `nbits` from `nt`.**
