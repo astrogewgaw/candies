@@ -193,3 +193,4 @@ These open questions block some of the fixes below. Record each answer here, the
 - [ ] `classify.py:156`: `modeldir.mkdir(exist_ok=True)` has no `parents=True`, so it fails if `$ONNX_HOME`'s parent does not exist.
 - [ ] The default model cache directory is misspelled `~/onxxmodels` in `classify.onnxdir`. Fixing it needs a migration step or a fallback lookup so existing downloads are not orphaned.
 - [x] `src/candies/app/` has no `__init__.py`. It works as a namespace package, but any `candies/app.py` will shadow it and break the CLI. Adding `__init__.py` makes this robust. *Fixed* in `afdefae`; `CLAUDE.md` has been updated to match.
+- [ ] `Candy.plot(showdd=False, showdmt=False)` (table only) crashes with `LinAlgError: Singular matrix` in `savefig`, while ultraplot lays out the suptitle against the table axes. The CLI never makes this call, but the API allows it.
