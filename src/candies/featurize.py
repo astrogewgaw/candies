@@ -548,24 +548,59 @@ def layout(f: "Featurizer") -> tuple[np.ndarray, int]:
 
 
 @njit(cache=True, boundscheck=False)
-def compact(out, X, lo):
+def compactrows(out, T, lo):
     """
-    out[ii, w] = X[ii, (lo[ii] + w) % nt], for w in [0, ntc) and ntc <= nt.
-    X may have any memory layout. It is read in blocks of 64 channels by 512
-    samples, so for a time-major slice each cache line read from X serves all
-    64 channels of a block.
+    out[ii, w] = T[(lo[ii] + w) % nt, ii], for a time-major (nt, nf) T. For
+    each block of 64 channels, T's rows are read in order across the union of
+    the block's windows: each row's 64 samples are one cache line, and the
+    writes go to 64 sequential streams, so both sides stay in cache and TLB.
     """
-    nf, nt = X.shape
+    nt, nf = T.shape
     ntc = out.shape[1]
     for i0 in range(0, nf, 64):
         i1 = min(i0 + 64, nf)
-        for w0 in range(0, ntc, 512):
-            w1 = min(w0 + 512, ntc)
+        vlo = lo[i0]
+        vhi = lo[i0]
+        for ii in range(i0 + 1, i1):
+            vlo = min(vlo, lo[ii])
+            vhi = max(vhi, lo[ii])
+        r = vlo % nt
+        for v in range(vlo, vhi + ntc):
             for ii in range(i0, i1):
-                j = (lo[ii] + w0) % nt
-                n1 = min(w1 - w0, nt - j)
-                out[ii, w0 : w0 + n1] = X[ii, j : j + n1]
-                out[ii, w0 + n1 : w1] = X[ii, : w1 - w0 - n1]
+                w = v - lo[ii]
+                if (w >= 0) and (w < ntc):
+                    out[ii, w] = T[r, ii]
+            r += 1
+            if r == nt:
+                r = 0
+
+
+@njit(cache=True, boundscheck=False)
+def compactchannels(out, X, lo):
+    """
+    out[ii, w] = X[ii, (lo[ii] + w) % nt], for a channel-major (nf, nt) X:
+    each channel's window is one or two contiguous runs.
+    """
+    nt = X.shape[1]
+    ntc = out.shape[1]
+    for ii in range(X.shape[0]):
+        j = lo[ii] % nt
+        n1 = min(ntc, nt - j)
+        out[ii, :n1] = X[ii, j : j + n1]
+        out[ii, n1:] = X[ii, : ntc - n1]
+
+
+def compact(out: np.ndarray, X: np.ndarray, lo: np.ndarray) -> None:
+    """
+    out[ii, w] = X[ii, (lo[ii] + w) % nt], for w in [0, ntc) and ntc <= nt,
+    reading X in its own memory order: row by row for a time-major slice
+    viewed as (nf, nt) (what the interfaces return), channel by channel
+    otherwise.
+    """
+    if X.strides[0] < X.strides[1]:
+        compactrows(out, X.T, lo)
+    else:
+        compactchannels(out, X, lo)
 
 
 _pinned: dict[np.dtype, np.ndarray] = {}
