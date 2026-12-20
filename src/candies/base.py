@@ -1,5 +1,6 @@
 import re
 from collections.abc import MutableSequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,20 @@ from rich.console import Console
 from rich.table import Table
 from typing_extensions import Self
 from ultraplot.axes import Axes
+
+# HDF5 compression for features and stored slices. Level 4 is within a few per
+# cent of level 9 in size and, for stored slices, about 30x faster; the shuffle
+# filter makes float32 features about 7% smaller. Both filters are built into
+# HDF5, so every reader (FETCH included) can decode them.
+COMPRESSION = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
+
+
+def h5open(fn: "str | Path | h5.File", mode: str) -> AbstractContextManager[h5.File]:
+    """
+    Open `fn` as an HDF5 file, or, if it is one already open, hand it back
+    without closing it afterwards.
+    """
+    return nullcontext(fn) if isinstance(fn, h5.File) else h5.File(fn, mode)
 
 
 class CandiesError(Exception):
@@ -62,8 +77,8 @@ class Dedispersed:
     def profile(self) -> np.ndarray:
         return self.data.sum(0)
 
-    def save(self, fn: str | Path) -> None:
-        with h5.File(fn, "a") as f:
+    def save(self, fn: "str | Path | h5.File") -> None:
+        with h5open(fn, "a") as f:
             f.attrs["nf"] = self.nf
             f.attrs["nt"] = self.nt
             f.attrs["dt"] = self.dt
@@ -74,8 +89,7 @@ class Dedispersed:
             dataset = f.create_dataset(
                 "data_freq_time",
                 data=self.data.T,
-                compression="gzip",
-                compression_opts=9,
+                **COMPRESSION,
             )
             dataset.dims[1].label = b"time"
             dataset.dims[0].label = b"frequency"
@@ -156,8 +170,8 @@ class DMTransform:
         deltat = ntmid * self.dt * 1e3
         return np.linspace(-deltat, +deltat, self.nt)
 
-    def save(self, fn: str | Path) -> None:
-        with h5.File(fn, "a") as f:
+    def save(self, fn: "str | Path | h5.File") -> None:
+        with h5open(fn, "a") as f:
             f.attrs["nt"] = self.nt
             f.attrs["dt"] = self.dt
             f.attrs["dm"] = self.dm
@@ -168,8 +182,7 @@ class DMTransform:
             dmtset = f.create_dataset(
                 "data_dm_time",
                 data=self.data,
-                compression="gzip",
-                compression_opts=9,
+                **COMPRESSION,
             )
             dmtset.dims[0].label = b"dm"
             dmtset.dims[1].label = b"time"
@@ -318,9 +331,8 @@ class Slice:
                     dataset = f.create_dataset(
                         "data",
                         data=self.data,
-                        compression="gzip",
-                        compression_opts=9,
                         dtype=self.data.dtype,
+                        **COMPRESSION,
                     )
                     dataset.dims[1].label = b"time"
                     dataset.dims[0].label = b"frequency"
@@ -466,9 +478,9 @@ class Candy:
             for key, value in self.extras.items():
                 group.attrs[key] = value
             if self.dedispersed is not None:
-                self.dedispersed.save(fn=fn)
+                self.dedispersed.save(fn=f)
             if self.dmtransform is not None:
-                self.dmtransform.save(fn=fn)
+                self.dmtransform.save(fn=f)
 
     def plot(
         self,

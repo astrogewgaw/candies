@@ -154,3 +154,40 @@ def test_medians(n):
         block = rng.integers(lo, hi, size=(n, 130), endpoint=True).astype(dtype)
         assert np.array_equal(medians(block), np.median(block, axis=0)), dtype
         assert np.array_equal(medians(block[:, ::2]), np.median(block[:, ::2], axis=0))
+
+
+def test_save_roundtrip(datadir, tmp_path):
+    """
+    A saved candidate loads back with the same features and attributes, and
+    with the compression of `candies.base.COMPRESSION`.
+    """
+    import h5py
+
+    from candies.base import COMPRESSION
+
+    sliced = Slice.load(datadir / "test.highres.h5")
+    candy = Candy(wbin=1, dm=26.8, snr=1248.54053, t0=sliced.nt // 2 * sliced.dt)
+    candy.sliced = sliced
+    candy.extras = dict(sliced.extras)
+    candy = Featurizer["CPU"](candy)()
+    assert candy is not None
+    assert candy.dedispersed is not None and candy.dmtransform is not None
+    candy.save(fn=tmp_path)
+    fn = tmp_path / f"{candy.id}.h5"
+    back = Candy.load(fn)
+    assert back.dedispersed is not None and back.dmtransform is not None
+    assert np.array_equal(back.dedispersed.data, candy.dedispersed.data)
+    assert np.array_equal(back.dmtransform.data, candy.dmtransform.data)
+    assert (back.dm, back.t0, back.wbin, back.snr) == (
+        candy.dm,
+        candy.t0,
+        candy.wbin,
+        candy.snr,
+    )
+    with h5py.File(fn) as f:
+        for name in ("data_freq_time", "data_dm_time"):
+            ds = f[name]
+            assert isinstance(ds, h5py.Dataset)
+            assert ds.compression == COMPRESSION["compression"]
+            assert ds.compression_opts == COMPRESSION["compression_opts"]
+            assert ds.shuffle
