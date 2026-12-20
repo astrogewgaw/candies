@@ -513,7 +513,7 @@ def gpustarts(starts, dms, perdmshifts, j0, lo, ntc):
     """
     starts[kk, ii] = (j0 + int32(dms[kk] * perdmshifts[ii]) - lo[ii]) % ntc:
     the window starts of `Featurizer.starts(Featurizer.allshifts)`, relative to
-    each channel's copied window (see `gpulayout`). A single float64 multiply,
+    each channel's gathered window (see `layout`). A single float64 multiply,
     truncated, rounds the same on the GPU as on any CPU, and the kernel is
     compiled without fastmath so that nothing else changes it.
     """
@@ -522,19 +522,20 @@ def gpustarts(starts, dms, perdmshifts, j0, lo, ntc):
         starts[kk, ii] = (j0 + np.int32(dms[kk] * perdmshifts[ii]) - lo[ii]) % ntc
 
 
-# Only part of each channel is copied to the GPU. With zoom, the windows that
+# Both featurizers read only part of each channel. With zoom, the windows that
 # the kernels read in channel ii lie within [lo[ii], lo[ii] + ntc), where lo is
 # the start at the lowest trial DM and ntc spans the shift range plus 256 * td
-# samples: often a small fraction of the slice. `gpucompact` gathers these
-# windows (wrapping, as the kernels would) into an (nf, ntc) array, and the
-# starts are taken relative to lo, so the kernels sum the same samples.
+# samples: often a small fraction of the slice. `compact` gathers these windows
+# (wrapping, as the kernels would) into an (nf, ntc) array, and the starts are
+# taken relative to lo, so the kernels sum the same samples. Slices are usually
+# time-major blocks viewed as (nf, nt), so this gather is also the transpose.
 
 
-def gpulayout(f: "Featurizer") -> tuple[np.ndarray, int]:
+def layout(f: "Featurizer") -> tuple[np.ndarray, int]:
     """
-    Per-channel window offsets `lo` and width `ntc` for the copy to the GPU.
+    Per-channel window offsets `lo` and width `ntc` of the gathered windows.
     When the windows would not be shorter than the slice, the whole slice is
-    copied (lo = 0, ntc = nt). Shifts grow with DM, so the extremes are those
+    gathered (lo = 0, ntc = nt). Shifts grow with DM, so the extremes are those
     of the first and last trial DMs, computed exactly as `allshifts` does.
     """
     p = f.perdmshifts
@@ -547,17 +548,24 @@ def gpulayout(f: "Featurizer") -> tuple[np.ndarray, int]:
 
 
 @njit(cache=True, boundscheck=False)
-def gpucompact(out, X, lo):
+def compact(out, X, lo):
     """
     out[ii, w] = X[ii, (lo[ii] + w) % nt], for w in [0, ntc) and ntc <= nt.
+    X may have any memory layout. It is read in blocks of 64 channels by 512
+    samples, so for a time-major slice each cache line read from X serves all
+    64 channels of a block.
     """
-    nt = X.shape[1]
+    nf, nt = X.shape
     ntc = out.shape[1]
-    for ii in range(X.shape[0]):
-        a = lo[ii] % nt
-        n1 = min(ntc, nt - a)
-        out[ii, :n1] = X[ii, a : a + n1]
-        out[ii, n1:] = X[ii, : ntc - n1]
+    for i0 in range(0, nf, 64):
+        i1 = min(i0 + 64, nf)
+        for w0 in range(0, ntc, 512):
+            w1 = min(w0 + 512, ntc)
+            for ii in range(i0, i1):
+                j = (lo[ii] + w0) % nt
+                n1 = min(w1 - w0, nt - j)
+                out[ii, w0 : w0 + n1] = X[ii, j : j + n1]
+                out[ii, w0 + n1 : w1] = X[ii, : w1 - w0 - n1]
 
 
 _pinned: dict[np.dtype, np.ndarray] = {}
@@ -614,18 +622,30 @@ class CPUFeaturizer(Featurizer):
     def run(self) -> Candy:
         ddcropped = np.zeros((256, 256), dtype=np.float32)
         dmtcropped = np.zeros((256, 256), dtype=np.float32)
-        acc = cpuacc(self.data, self.td)
-        cpucalcdd(ddcropped, self.data, self.starts(self.shifts), self.td, self.fd, acc)
+
+        lo, ntc = layout(self)
+        if (ntc == self.nt) and self.data.flags.c_contiguous:
+            data = self.data
+        else:
+            data = np.empty((self.nf, ntc), dtype=self.data.dtype)
+            compact(data, self.data, lo)
+
+        j0 = np.int64(self.j0)
+        acc = cpuacc(data, self.td)
+        starts = ((j0 + self.shifts - lo) % ntc).astype(np.int32)
+        cpucalcdd(ddcropped, data, starts, self.td, self.fd, acc)
 
         if self.td == 1:
-            allstarts = self.starts(self.allshifts)
-            cpucalcdmtdirect(dmtcropped, self.data, allstarts, self.td, acc)
+            allstarts = ((j0 + self.allshifts - lo) % ntc).astype(np.int32)
+            cpucalcdmtdirect(dmtcropped, data, allstarts, self.td, acc)
         else:
-            dtype = cpudmtacc(self.data, self.td)
-            allstarts = np.int64(self.j0) + self.allshifts
+            # Not wrapped: the boxcar sums are periodic in ntc anyway, and a
+            # channel's windows then span only the range of its shifts.
+            dtype = cpudmtacc(data, self.td)
+            allstarts = j0 + self.allshifts - lo
             E = np.empty((self.td, cpuboxcarsize(allstarts, self.td)), dtype=dtype)
             Yacc = np.empty((256, 256), dtype=dtype)
-            cpucalcdmt(dmtcropped, self.data, allstarts, self.td, E, Yacc)
+            cpucalcdmt(dmtcropped, data, allstarts, self.td, E, Yacc)
 
         self.candy.dedispersed = Dedispersed(
             nt=256,
@@ -661,9 +681,9 @@ class GPUFeaturizer(Featurizer):
         gpuselect(self.gpuid)
         stream = cuda.stream()
 
-        lo, ntc = gpulayout(self)
+        lo, ntc = layout(self)
         data = gpupinned((self.nf, ntc), gpudtype(self.data))
-        gpucompact(data, self.data, lo)
+        compact(data, self.data, lo)
         zero = gpuzeroof(data)
         datadevice = cuda.to_device(data, stream=stream)
         starts = (np.int64(self.j0) + self.shifts - lo) % ntc

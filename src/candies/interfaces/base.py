@@ -2,10 +2,25 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from autoregistry import Registry
 from typing_extensions import Self
 
 from candies.base import Candy
+
+
+def padded(block: np.ndarray, nr: int, n0: int) -> np.ndarray:
+    """
+    A time-major (nr, nf) array holding the (n, nf) `block` from sample n0 on,
+    with each channel's median everywhere else. Medians of integer data of up
+    to 16 bits are whole or half integers, exact in float32; anything else is
+    padded in float64, so the features do not depend on the padding type.
+    """
+    small = np.issubdtype(block.dtype, np.integer) and block.dtype.itemsize <= 2
+    out = np.empty((nr, block.shape[1]), dtype=np.float32 if small else np.float64)
+    out[:] = np.median(block, axis=0)
+    out[n0 : n0 + block.shape[0]] = block
+    return out
 
 
 @dataclass
@@ -25,6 +40,24 @@ class Interface(Registry, recursive=False, suffix="Interface"):
     @property
     def fl(self) -> float:
         return self.fh - self.bw + (0.5 * self.df)
+
+    def window(self, candy: Candy) -> tuple[int, int]:
+        """
+        First sample N0 and length NR of a candidate's slice: the dispersion
+        sweep plus the burst width on either side, widened (about its centre)
+        to at least 256 samples after downsampling by wbin // 2. N0 can be
+        negative, and N0 + NR can run past the end of the data: such slices
+        are padded with per-channel medians (see `padded`).
+        """
+        width = candy.wbin * self.dt
+        maxdelay = 4.1488064239e3 * candy.dm * (self.fl**-2 - self.fh**-2)
+        tbeg, tend = candy.t0 - maxdelay - width, candy.t0 + maxdelay + width
+        Nbeg, Nend = int(tbeg / self.dt), int(tend / self.dt)
+        NR = Ncount = Nend - Nbeg
+        if (candy.wbin > 2) and (NR // (candy.wbin // 2) < 256):
+            NR = 256 * candy.wbin // 2
+        NR = max(NR, 256)
+        return Nbeg - (NR - Ncount) // 2, NR
 
     @abstractmethod
     def slice(self, candy: Candy) -> Candy:
@@ -49,4 +82,4 @@ class LiveInterface(Interface, suffix="Live"):
         pass
 
 
-__all__ = ["FileInterface", "Interface", "LiveInterface"]
+__all__ = ["FileInterface", "Interface", "LiveInterface", "padded"]

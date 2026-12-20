@@ -8,7 +8,7 @@ from priwo import readhdr
 from typing_extensions import Self
 
 from candies.base import Candy, Slice
-from candies.interfaces.base import FileInterface
+from candies.interfaces.base import FileInterface, padded
 
 
 @dataclass
@@ -72,20 +72,13 @@ class SIGPROCFile(FileInterface):
         )
 
     def slice(self, candy: Candy) -> Candy:
-        width = candy.wbin * self.dt
-        maxdelay = 4.1488064239e3 * candy.dm * (self.fl**-2 - self.fh**-2)
-        tbeg, tend = candy.t0 - maxdelay - width, candy.t0 + maxdelay + width
         dtype = {8: np.uint8, 16: np.uint16, 32: np.float32, 64: np.float64}[self.nbits]
+        N0, NR = self.window(candy)
 
-        Nbeg, Nend = int(tbeg / self.dt), int(tend / self.dt)
-
-        N0 = Noff = Nbeg
-        NR = Ncount = Nend - Nbeg
-        if (candy.wbin > 2) and (NR // (candy.wbin // 2) < 256):
-            NR = 256 * candy.wbin // 2
-        NR = max(NR, 256)
-        N0 = Noff - (NR - Ncount) // 2
-
+        # Slices are time-major blocks of the file, returned as (nf, nt) views
+        # without copying: the featurizers gather only the windows they need
+        # (see `candies.featurize.compact`). Padded slices are built
+        # time-major too, with per-channel medians as the padding.
         with open(self.fn, mode="rb") as f:
             mm = mmap.mmap(
                 length=0,
@@ -93,79 +86,32 @@ class SIGPROCFile(FileInterface):
                 prot=mmap.PROT_READ,
                 flags=mmap.MAP_PRIVATE,
             )
-            # CASE 1: If the data we need is firmly within the file.
-            # This means no padding, so we just get the data.
-            if (N0 >= 0) and (N0 + NR) <= self.nt:
-                data = (
-                    np.frombuffer(
-                        mm,
-                        dtype=dtype,
-                        count=NR * self.nf,
-                        offset=(N0 * self.nf * (self.nbits // 8)) + self.nskip,
-                    )
-                    .reshape(-1, self.nf)
-                    .T
-                )
-            # CASE 2: If there is not enough data in the beginning.
-            # In this case, we need to pad (with the median of each
-            # channel). However, we still need to check...
-            elif N0 < 0:
-                # CASE 2A: ...if there is enough data for the end.
-                # Note that the number of bins required from the
-                # beginning = N0 is negative, so NR + N0 < NR, and
-                # we pad by -N0 bins.
-                if (N0 + NR) <= self.nt:
-                    tempdata = (
-                        np.frombuffer(
-                            mm,
-                            dtype=dtype,
-                            offset=self.nskip,
-                            count=(NR + N0) * self.nf,
-                        )
-                        .reshape(-1, self.nf)
-                        .T
-                    )
-                    medians = np.median(tempdata, axis=1)
-                    data = (
-                        np.ones_like(tempdata, shape=(self.nf, NR)) * medians[:, None]
-                    )
-                    data[:, -N0:] = tempdata
-                # CASE 2B: ...if there is not enough data for the end.
-                # Here we need to pad both the ways.
-                else:
-                    tempdata = (
-                        np.frombuffer(
-                            mm,
-                            dtype=dtype,
-                            offset=self.nskip,
-                            count=self.nt * self.nf,
-                        )
-                        .reshape(-1, self.nf)
-                        .T
-                    )
-                    medians = np.median(tempdata, axis=1)
-                    data = np.ones((self.nf, NR)) * medians[:, None]
-                    data[:, -N0 : -N0 + self.nt] = tempdata
-            # CASE 3: If there is enough data in the beginning, but
-            # not enough in the end. In this case, we just need to pad
-            # there.
+
+        def block(n0: int, n: int) -> np.ndarray:
+            return np.frombuffer(
+                mm,
+                dtype=dtype,
+                count=n * self.nf,
+                offset=(n0 * self.nf * (self.nbits // 8)) + self.nskip,
+            ).reshape(-1, self.nf)
+
+        # CASE 1: the data we need is firmly within the file, so no padding.
+        if (N0 >= 0) and (N0 + NR) <= self.nt:
+            data = block(N0, NR).T
+        # CASE 2: not enough data at the beginning (pad by -N0 samples)...
+        elif N0 < 0:
+            # CASE 2A: ...but enough at the end.
+            if (N0 + NR) <= self.nt:
+                data = padded(block(0, NR + N0), NR, -N0).T
+            # CASE 2B: ...and not enough at the end either.
             else:
-                tempdata = (
-                    np.frombuffer(
-                        mm,
-                        dtype=dtype,
-                        count=(self.nt - N0) * self.nf,
-                        offset=(N0 * self.nf * (self.nbits // 8)) + self.nskip,
-                    )
-                    .reshape(-1, self.nf)
-                    .T
-                )
-                medians = np.median(tempdata, axis=1)
-                data = np.ones_like(tempdata, shape=(self.nf, NR)) * medians[:, None]
-                data[:, : self.nt - N0] = tempdata
-            nf, nt = data.shape
-            tbeg = N0 * self.dt
-            tend = tbeg + (NR * self.dt)
+                data = padded(block(0, self.nt), NR, -N0).T
+        # CASE 3: enough data at the beginning, but not at the end.
+        else:
+            data = padded(block(N0, self.nt - N0), NR, 0).T
+        nf, nt = data.shape
+        tbeg = N0 * self.dt
+        tend = tbeg + (NR * self.dt)
 
         hdr = dict(self.extras)
         if (mjd := hdr.get("mjd", None)) is not None:
@@ -186,7 +132,7 @@ class SIGPROCFile(FileInterface):
             dt=self.dt,
             nbits=self.nbits,
             fn=Path(f"{candy.id}.h5"),
-            data=np.ascontiguousarray(data),
+            data=data,
         )
         candy.sliced = sliced
         candy.extras["tbeg"] = sliced.tbeg

@@ -138,19 +138,19 @@ def test_gpu_layout(datadir, nt, wbin, dm, dtype, zoom):
     sums as the whole slice. Checked with the CPU kernels, so it needs no GPU.
     """
     from candies.featurize import (
+        compact,
         cpuacc,
         cpucalcdd,
         cpucalcdmtdirect,
-        gpucompact,
         gpudtype,
-        gpulayout,
+        layout,
     )
 
     f = Featurizer["CPU"](randomcandy(datadir, nt, wbin, dm, dtype), zoom=zoom)
-    lo, ntc = gpulayout(f)
+    lo, ntc = layout(f)
     assert ntc <= f.nt
     Xc = np.empty((f.nf, ntc), dtype=gpudtype(f.data))
-    gpucompact(Xc, f.data, lo)
+    compact(Xc, f.data, lo)
     X = f.data.astype(Xc.dtype)
     s1 = ((np.int64(f.j0) + f.shifts - lo) % ntc).astype(np.int32)
     s2 = ((np.int64(f.j0) + f.allshifts - lo[None, :]) % ntc).astype(np.int32)
@@ -177,12 +177,12 @@ def test_gpu_layout(datadir, nt, wbin, dm, dtype, zoom):
 @pytest.mark.parametrize(("nt", "wbin", "dm", "dtype"), CASES)
 @pytest.mark.parametrize("zoom", [True, False])
 def test_gpu_starts(datadir, nt, wbin, dm, dtype, zoom):
-    from candies.featurize import gpulayout, gpuselect, gpustarts
+    from candies.featurize import gpuselect, gpustarts, layout
 
     f = Featurizer["GPU"](randomcandy(datadir, nt, wbin, dm, dtype), gpuid=0, zoom=zoom)
     gpuselect(0)
     whole = (np.zeros(f.nf, dtype=np.int64), f.nt)
-    for lo, ntc in [whole, gpulayout(f)]:
+    for lo, ntc in [whole, layout(f)]:
         out = cuda.device_array((f.ndms, f.nf), dtype=np.int32)  # type: ignore
         gpustarts[(-(-f.nf // 128), f.ndms), (128, 1)](  # type: ignore
             out,
