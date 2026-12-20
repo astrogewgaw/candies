@@ -1,11 +1,12 @@
+import os
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import cast
 
 import numpy as np
 from autoregistry import Registry
-from joblib import Parallel, delayed
-from numba import cuda, njit
+from joblib import Parallel, delayed, effective_n_jobs
+from numba import cuda, njit, prange, set_num_threads
 
 from candies.base import (
     Candies,
@@ -89,6 +90,7 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
     store: bool = False
     snratio: float = 0.1
     interface: Interface | None = None
+    nthreads: int = 0
 
     @property
     def sliced(self) -> Slice:
@@ -239,6 +241,11 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
         pass
 
     def __call__(self) -> Candy | None:
+        if self.nthreads > 0:
+            try:
+                set_num_threads(self.nthreads)
+            except ValueError:  # More than numba's NUMBA_NUM_THREADS: keep its default.
+                pass
         try:
             self.candy = self.run()
         except Exception as ex:  # noqa: BLE001
@@ -288,29 +295,39 @@ def cpufold(Y, kk, acc, td):
         Y[kk, jjy] += tot
 
 
-@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+# The CPU kernels run in parallel over outputs that do not interact (rows of
+# the dedispersed image, DMs, or fixed chunks of channels), each computed by one
+# thread in the same order as before, so the results do not depend on the
+# number of threads.
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy", parallel=True)
 def cpucalcdd(Y, X, starts, td, fd, acc):
+    """
+    Each output row iiy sums channels iiy * fd + [0, fd), in order. `acc` is a
+    template for the per-row accumulators.
+    """
     nf = min(X.shape[0], Y.shape[0] * fd)
-    for ii in range(nf):
-        if ii % fd == 0:
-            acc[:] = 0
-        cpuaddrow(acc, X, ii, starts[ii])
-        if (ii % fd == fd - 1) or (ii == nf - 1):
-            cpufold(Y, ii // fd, acc, td)
+    for iiy in prange((nf + fd - 1) // fd):
+        a = np.zeros_like(acc)
+        for ii in range(iiy * fd, min((iiy + 1) * fd, nf)):
+            cpuaddrow(a, X, ii, starts[ii])
+        cpufold(Y, iiy, a, td)
 
 
-@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy", parallel=True)
 def cpucalcdmtdirect(Y, X, starts, td, acc):
     """
     The DM transform without boxcar sums, for td = 1, where they would only
-    copy each row. `starts` are wrapped, as for `cpucalcdd`.
+    copy each row. `starts` are wrapped, as for `cpucalcdd`; `acc` is a
+    template for the per-DM accumulators.
     """
     nf = X.shape[0]
-    for kk in range(Y.shape[0]):
-        acc[:] = 0
+    for kk in prange(Y.shape[0]):
+        a = np.zeros_like(acc)
         for ii in range(nf):
-            cpuaddrow(acc, X, ii, starts[kk, ii])
-        cpufold(Y, kk, acc, td)
+            cpuaddrow(a, X, ii, starts[kk, ii])
+        cpufold(Y, kk, a, td)
 
 
 # The DM transform uses boxcar sums: B[p] = sum(X[ii, (p + q) % nt]) over
@@ -350,35 +367,48 @@ def cpuboxcar(E, X, ii, p0, td, nm, zero):
                 b = 0
 
 
-@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy")
+# Channels per chunk of the boxcar DM transform. The chunks are fixed (not tied
+# to the number of threads) and their partial sums are added in chunk order.
+CPUCHUNK = 256
+
+
+@njit(cache=True, fastmath=True, boundscheck=False, error_model="numpy", parallel=True)
 def cpucalcdmt(Y, X, starts, td, E, Yacc):
     """
     Y[kk, jjy] = sum over channels ii of B_ii[starts[kk, ii] + jjy * td]. The
     starts here are not wrapped, so that a channel's windows span only the
-    range of its shifts; B is periodic in nt, so the result is the same.
+    range of its shifts; B is periodic in nt, so the result is the same. Each
+    chunk c of CPUCHUNK channels sums into Yacc[c] with its own boxcar buffer
+    E[c]; for integer data every sum is exact, so the chunks change nothing.
     """
     nf = X.shape[0]
     ndms, nw = Y.shape
     zero = Yacc.dtype.type(0)
-    Yacc[:] = 0
-    for ii in range(nf):
-        lo = starts[0, ii]
-        hi = lo
-        for kk in range(1, ndms):
-            lo = min(lo, starts[kk, ii])
-            hi = max(hi, starts[kk, ii])
-        mlo = lo // td
-        nm = hi // td - mlo + nw
-        cpuboxcar(E, X, ii, mlo * td, td, nm, zero)
-        for kk in range(ndms):
-            s = starts[kk, ii]
-            row = E[s % td, s // td - mlo : s // td - mlo + nw]
-            yrow = Yacc[kk]
-            for jjy in range(nw):
-                yrow[jjy] += row[jjy]
-    for kk in range(ndms):
+    for c in prange(Yacc.shape[0]):
+        Ec = E[c]
+        Yc = Yacc[c]
+        Yc[:] = 0
+        for ii in range(c * CPUCHUNK, min((c + 1) * CPUCHUNK, nf)):
+            lo = starts[0, ii]
+            hi = lo
+            for kk in range(1, ndms):
+                lo = min(lo, starts[kk, ii])
+                hi = max(hi, starts[kk, ii])
+            mlo = lo // td
+            nm = hi // td - mlo + nw
+            cpuboxcar(Ec, X, ii, mlo * td, td, nm, zero)
+            for kk in range(ndms):
+                s = starts[kk, ii]
+                row = Ec[s % td, s // td - mlo : s // td - mlo + nw]
+                yrow = Yc[kk]
+                for jjy in range(nw):
+                    yrow[jjy] += row[jjy]
+    for kk in prange(ndms):
         for jjy in range(nw):
-            Y[kk, jjy] = Yacc[kk, jjy]
+            tot = Yacc[0, kk, jjy]
+            for c in range(1, Yacc.shape[0]):
+                tot += Yacc[c, kk, jjy]
+            Y[kk, jjy] = tot
 
 
 def cpuacc(X: np.ndarray, td: int) -> np.ndarray:
@@ -547,7 +577,7 @@ def layout(f: "Featurizer") -> tuple[np.ndarray, int]:
     return lo, ntc
 
 
-@njit(cache=True, boundscheck=False)
+@njit(cache=True, boundscheck=False, parallel=True)
 def compactrows(out, T, lo):
     """
     out[ii, w] = T[(lo[ii] + w) % nt, ii], for a time-major (nt, nf) T. For
@@ -557,7 +587,8 @@ def compactrows(out, T, lo):
     """
     nt, nf = T.shape
     ntc = out.shape[1]
-    for i0 in range(0, nf, 64):
+    for b in prange((nf + 63) // 64):
+        i0 = b * 64
         i1 = min(i0 + 64, nf)
         vlo = lo[i0]
         vhi = lo[i0]
@@ -575,7 +606,7 @@ def compactrows(out, T, lo):
                 r = 0
 
 
-@njit(cache=True, boundscheck=False)
+@njit(cache=True, boundscheck=False, parallel=True)
 def compactchannels(out, X, lo):
     """
     out[ii, w] = X[ii, (lo[ii] + w) % nt], for a channel-major (nf, nt) X:
@@ -583,7 +614,7 @@ def compactchannels(out, X, lo):
     """
     nt = X.shape[1]
     ntc = out.shape[1]
-    for ii in range(X.shape[0]):
+    for ii in prange(X.shape[0]):
         j = lo[ii] % nt
         n1 = min(ntc, nt - j)
         out[ii, :n1] = X[ii, j : j + n1]
@@ -678,8 +709,10 @@ class CPUFeaturizer(Featurizer):
             # channel's windows then span only the range of its shifts.
             dtype = cpudmtacc(data, self.td)
             allstarts = j0 + self.allshifts - lo
-            E = np.empty((self.td, cpuboxcarsize(allstarts, self.td)), dtype=dtype)
-            Yacc = np.empty((256, 256), dtype=dtype)
+            nchunks = -(-self.nf // CPUCHUNK)
+            nm = cpuboxcarsize(allstarts, self.td)
+            E = np.empty((nchunks, self.td, nm), dtype=dtype)
+            Yacc = np.empty((nchunks, 256, 256), dtype=dtype)
             cpucalcdmt(dmtcropped, data, allstarts, self.td, E, Yacc)
 
         self.candy.dedispersed = Dedispersed(
@@ -831,6 +864,12 @@ def featurize(
     store: bool = False,
     snratio: float = 0.1,
 ) -> Candies:
+    """
+    Featurize candidates, `njobs` at a time (with joblib). Each job's kernels
+    use its share of the cores, so the two levels of parallelism do not
+    oversubscribe them.
+    """
+    nthreads = max(1, (os.cpu_count() or 1) // effective_n_jobs(njobs))
     return Candies(
         items=cast(
             list[Candy],
@@ -846,6 +885,7 @@ def featurize(
                             store=store,
                             snratio=snratio,
                             interface=interface,
+                            nthreads=nthreads,
                         )
                         for candy in candies
                     ]

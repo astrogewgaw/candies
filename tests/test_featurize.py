@@ -194,3 +194,20 @@ def test_gpu_starts(datadir, nt, wbin, dm, dtype, zoom):
         )
         ref = (np.int64(f.j0) + f.allshifts - lo[None, :]) % ntc
         assert np.array_equal(out.copy_to_host(), ref)
+
+
+@pytest.mark.parametrize(("nt", "wbin", "dm", "dtype"), CASES)
+def test_cpu_threads(datadir, nt, wbin, dm, dtype):
+    """
+    The features do not depend on the number of threads the kernels use.
+    """
+    out = []
+    for nthreads in (1, 3, 8):
+        candy = randomcandy(datadir, nt, wbin, dm, dtype)
+        c = Featurizer["CPU"](candy, store=True, nthreads=nthreads)()
+        assert c is not None
+        assert c.dedispersed is not None and c.dmtransform is not None
+        out.append((c.dedispersed.data, c.dmtransform.data))
+    for dd, dmt in out[1:]:
+        assert np.array_equal(dd, out[0][0])
+        assert np.array_equal(dmt, out[0][1])

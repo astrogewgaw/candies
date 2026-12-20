@@ -11,6 +11,7 @@ import pytest
 from numba import cuda
 
 from candies.featurize import (
+    CPUCHUNK,
     cpuacc,
     cpuboxcarsize,
     cpucalcdd,
@@ -82,10 +83,12 @@ def test_dmt(dtype, td):
 
     # CPU, boxcar sums. The boxcar sums are periodic in nt, so wrapped
     # starts work as well as unwrapped ones.
+    # Each chunk of CPUCHUNK channels has its own buffers.
     dtype_ = cpudmtacc(X, td)
-    E = np.empty((td, cpuboxcarsize(starts, td)), dtype=dtype_)
+    nchunks = -(-nf // CPUCHUNK)
+    E = np.empty((nchunks, td, cpuboxcarsize(starts, td)), dtype=dtype_)
     Y = np.zeros((ndms, nty), dtype=np.float32)
-    cpucalcdmt(Y, X, starts, td, E, np.empty((ndms, nty), dtype=dtype_))
+    cpucalcdmt(Y, X, starts, td, E, np.empty((nchunks, ndms, nty), dtype=dtype_))
     assert np.array_equal(Y, ref)
 
     zero = gpuzeroof(X)
