@@ -14,13 +14,22 @@ if OptDeps.SHAZAM.installed:
     from typing_extensions import Self
 
     from candies.base import CandiesError, Candy, Slice
-    from candies.interfaces.base import LiveInterface
+    from candies.interfaces.base import LiveInterface, padded
 
     @dataclass
     class SPOTLIGHTLive(LiveInterface):
+        """
+        Candidates' data from the FRB ring buffer in shared memory, written
+        by the SPOTLIGHT beamformer pipeline. The keys of the ring's header
+        and data segments default to the production ones.
+        """
+
+        hdrkey: int = 2031
+        bufkey: int = 2032
+
         @classmethod
-        def load(cls) -> Self:
-            ring = FRBRing("r")
+        def load(cls, hdrkey: int = 2031, bufkey: int = 2032) -> Self:
+            ring = FRBRing(hdrkey, bufkey)
 
             hdr = ring.header
             curblk = ring.curblk
@@ -40,26 +49,32 @@ if OptDeps.SHAZAM.installed:
                 extras=hdr,
                 nt=ring.blksamps,
                 nbits=ring.nbits,
+                hdrkey=hdrkey,
+                bufkey=bufkey,
             )
 
         def slice(self, candy: Candy) -> Candy:
-            ring = FRBRing("r")
+            ring = FRBRing(self.hdrkey, self.bufkey)
 
-            width = candy.wbin * self.dt
-            maxdelay = 4.1488064239e3 * candy.dm * (self.fl**-2 - self.fh**-2)
-            tbeg, tend = candy.t0 - maxdelay - width, candy.t0 + maxdelay + width
+            # The ring holds samples from the start of the observation on, so
+            # a window that starts before it is fetched from 0 and padded, as
+            # files are. The data come time-major and are kept as a view.
+            N0, NR = self.window(candy)
+            n0 = max(N0, 0)
             try:
-                data = np.asarray(
+                block = np.asarray(
                     ring.getslice(
-                        tbeg=tbeg,
-                        tend=tend,
+                        tbeg=n0 * self.dt,
+                        tend=(N0 + NR) * self.dt,
                         beam=candy.beam % ring.nbeamspernode,
                     )
                 )
             except RuntimeError as ex:
                 raise CandiesError(f"COULD NOT FETCH DATA: {ex!r}. ABORT.")
-            data = np.ascontiguousarray(data.T)
+            data = (block if n0 == N0 else padded(block, NR, n0 - N0)).T
             nf, nt = data.shape
+            tbeg = N0 * self.dt
+            tend = tbeg + (nt * self.dt)
 
             hdr = dict(self.extras)
             hdr["begmjd"] = hdr["mjd"] + (tbeg * uzi.s).to("day").value  # type: ignore

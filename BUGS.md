@@ -57,6 +57,16 @@ These open questions block some of the fixes below. Record each answer here, the
   `interfaces/spotlight.py:62`
   `{ex:r}` raises `ValueError: Invalid format specifier`. It should be `{ex!r}`.
 
+- [x] **`SPOTLIGHTLive` cannot open the ring with current shazam.**
+  `interfaces/spotlight.py:23`, `:46`
+  It called `FRBRing("r")`, but shazam's `FRBRing` now takes `(hdrkey=2031, bufkey=2032)`, so `load` and `slice` raised `TypeError`.
+  *Fixed:* `SPOTLIGHTLive.load(hdrkey, bufkey)` keeps the keys (default: the production ones) and `slice` reopens the ring with them.
+
+- [x] **`SPOTLIGHTLive` slices are never padded.**
+  `interfaces/spotlight.py:48-61`
+  Unlike the file interfaces, it did not widen short slices to 256 downsampled samples, so the featurizer's central window started before the slice. It also failed for candidates within a sweep of the start of the observation, because shazam rejects `tbeg < 0`.
+  *Fixed:* it uses the shared `Interface.window` and pads with per-channel medians, as the file interfaces do.
+
 - [x] **GMRT edge padding builds the wrong array.**
   `interfaces/gmrt.py:165` (case 2B: candidate window longer than the file at both ends)
   `np.ones_like((self.nf, NR))` creates an array of length 2, not shape `(nf, NR)`.
