@@ -134,3 +134,23 @@ def test_sigproc_slices(filfile, t0, dm, wbin):
     got, want = features(X), features(ref)
     assert np.array_equal(got[0], want[0])
     assert np.array_equal(got[1], want[1])
+
+
+@pytest.mark.parametrize("n", [1, 2, 7, 1000, 1001])
+def test_medians(n):
+    """
+    The counting median of 8-bit blocks equals numpy's, for odd and even n.
+    """
+    from candies.interfaces.base import medians
+
+    rng = np.random.default_rng(n)
+    ranges = [
+        (np.uint8, 0, 255),
+        (np.int8, -128, 127),
+        (np.uint16, 0, 65535),
+        (np.float32, -100, 100),
+    ]
+    for dtype, lo, hi in ranges:
+        block = rng.integers(lo, hi, size=(n, 130), endpoint=True).astype(dtype)
+        assert np.array_equal(medians(block), np.median(block, axis=0)), dtype
+        assert np.array_equal(medians(block[:, ::2]), np.median(block[:, ::2], axis=0))

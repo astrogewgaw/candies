@@ -4,9 +4,49 @@ from pathlib import Path
 
 import numpy as np
 from autoregistry import Registry
+from numba import njit
 from typing_extensions import Self
 
 from candies.base import Candy
+
+
+@njit(cache=True, boundscheck=False)
+def medians8(T: np.ndarray) -> np.ndarray:
+    """
+    Each channel's median of a time-major (n, nf) block of uint8 data, from
+    counts of its 256 values: for an even n, the mean of the two middle values,
+    exactly as `np.median` gives. The rows are read in order, 64 channels (one
+    cache line) at a time.
+    """
+    n, nf = T.shape
+    out = np.empty(nf, dtype=np.float64)
+    k1, k2 = (n - 1) // 2, n // 2
+    for c0 in range(0, nf, 64):
+        c1 = min(c0 + 64, nf)
+        counts = np.zeros((c1 - c0, 256), dtype=np.int64)
+        for r in range(n):
+            for c in range(c0, c1):
+                counts[c - c0, T[r, c]] += 1
+        for c in range(c0, c1):
+            cum, a, b = 0, -1, -1
+            for v in range(256):
+                cum += counts[c - c0, v]
+                if (a < 0) and (cum > k1):
+                    a = v
+                if cum > k2:
+                    b = v
+                    break
+            out[c] = (a + b) / 2.0
+    return out
+
+
+def medians(block: np.ndarray) -> np.ndarray:
+    """
+    Each channel's median of a time-major (n, nf) block.
+    """
+    if block.dtype == np.uint8:
+        return medians8(np.ascontiguousarray(block))
+    return np.median(np.ascontiguousarray(block.T), axis=1)
 
 
 def padded(block: np.ndarray, nr: int, n0: int) -> np.ndarray:
@@ -18,7 +58,7 @@ def padded(block: np.ndarray, nr: int, n0: int) -> np.ndarray:
     """
     small = np.issubdtype(block.dtype, np.integer) and block.dtype.itemsize <= 2
     out = np.empty((nr, block.shape[1]), dtype=np.float32 if small else np.float64)
-    out[:] = np.median(block, axis=0)
+    out[:] = medians(block)
     out[n0 : n0 + block.shape[0]] = block
     return out
 
@@ -82,4 +122,4 @@ class LiveInterface(Interface, suffix="Live"):
         pass
 
 
-__all__ = ["FileInterface", "Interface", "LiveInterface", "padded"]
+__all__ = ["FileInterface", "Interface", "LiveInterface", "medians", "padded"]
