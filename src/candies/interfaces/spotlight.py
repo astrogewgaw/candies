@@ -41,7 +41,7 @@ if OptDeps.SHAZAM.installed:
                 .astimezone(pytz.utc)
             ).mjd
 
-            return cls(
+            interface = cls(
                 df=ring.df,
                 dt=ring.dt,
                 fh=ring.fh,
@@ -52,9 +52,28 @@ if OptDeps.SHAZAM.installed:
                 hdrkey=hdrkey,
                 bufkey=bufkey,
             )
+            vars(interface)["_ring"] = ring
+            return interface
+
+        @property
+        def ring(self) -> FRBRing:
+            """
+            The ring, attached once and kept: attaching to its segments costs
+            far more than fetching a slice. It is not pickled, so each joblib
+            worker attaches its own.
+            """
+            if (ring := vars(self).get("_ring")) is None:
+                ring = vars(self)["_ring"] = FRBRing(self.hdrkey, self.bufkey)
+            return ring
+
+        def __getstate__(self) -> dict:
+            return {k: v for k, v in vars(self).items() if k != "_ring"}
+
+        def __setstate__(self, state: dict) -> None:
+            vars(self).update(state)
 
         def slice(self, candy: Candy) -> Candy:
-            ring = FRBRing(self.hdrkey, self.bufkey)
+            ring = self.ring
 
             # The ring holds samples from the start of the observation on, so
             # a window that starts before it is fetched from 0 and padded, as
