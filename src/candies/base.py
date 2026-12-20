@@ -4,19 +4,20 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import h5py as h5
 import numpy as np
 import pandas as pd
 import pytz
-import ultraplot as uplt
 from astropy.time import Time
 from priwo import readfil, readhdr, writefil
 from rich.console import Console
 from rich.table import Table
 from typing_extensions import Self
-from ultraplot.axes import Axes
+
+if TYPE_CHECKING:
+    from ultraplot.axes import Axes
 
 # HDF5 compression for features and stored slices. Level 4 is within a few per
 # cent of level 9 in size and, for stored slices, about 30x faster; the shuffle
@@ -96,12 +97,14 @@ class Dedispersed:
 
     def plot(
         self,
-        ax: Axes | None = None,
+        ax: "Axes | None" = None,
         show: bool = True,
         showprofile: bool = True,
         save: str | Path | bool = False,
         **kwargs,
     ):
+        import ultraplot as uplt  # Plotting libraries load slowly: import them only here.
+
         def plotter(ax):
             hm = ax.imshow(
                 self.data,
@@ -122,7 +125,7 @@ class Dedispersed:
 
         if ax is None:
             fig = uplt.figure(width=3.5, height=3.5, dpi=kwargs.get("dpi", 150))
-            ax = cast(Axes, fig.subplot())
+            ax = cast("Axes", fig.subplot())
             plotter(ax)
             if show:
                 uplt.show()
@@ -189,11 +192,13 @@ class DMTransform:
 
     def plot(
         self,
-        ax: Axes | None = None,
+        ax: "Axes | None" = None,
         show: bool = True,
         save: str | Path | bool = False,
         **kwargs,
     ):
+        import ultraplot as uplt  # Plotting libraries load slowly: import them only here.
+
         def plotter(ax):
             hm = ax.imshow(
                 self.data,
@@ -209,7 +214,7 @@ class DMTransform:
 
         if ax is None:
             fig = uplt.figure(width=3.5, height=3.5, dpi=kwargs.get("dpi", 150))
-            ax = cast(Axes, fig.subplot())
+            ax = cast("Axes", fig.subplot())
             plotter(ax)
             if show:
                 uplt.show()
@@ -365,11 +370,13 @@ class Slice:
 
     def plot(
         self,
-        ax: Axes | None = None,
+        ax: "Axes | None" = None,
         show: bool = True,
         save: str | Path | bool = False,
         **kwargs,
     ):
+        import ultraplot as uplt  # Plotting libraries load slowly: import them only here.
+
         def plotter(ax):
             hm = ax.imshow(
                 self.data,
@@ -384,7 +391,7 @@ class Slice:
 
         if ax is None:
             fig = uplt.figure(width=3.5, height=3.5, dpi=kwargs.get("dpi", 150))
-            ax = cast(Axes, fig.subplot())
+            ax = cast("Axes", fig.subplot())
             plotter(ax)
             ax.format(suptitle=str(self.fn.name))
             if show:
@@ -492,6 +499,8 @@ class Candy:
         save: str | Path | bool = False,
         **kwargs,
     ):
+        import ultraplot as uplt  # Plotting libraries load slowly: import them only here.
+
         if (self.dedispersed is not None) and (self.dmtransform is not None):
             nrows, ncols = {
                 (1, 1, 1): (2, 3),
