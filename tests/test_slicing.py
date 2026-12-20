@@ -15,17 +15,21 @@ from candies.featurize import Featurizer, compact
 from candies.interfaces import FileInterface
 
 
-def test_compact_strided():
+@pytest.mark.parametrize("parallel", [True, False])
+@pytest.mark.parametrize("timemajor", [True, False])
+def test_compact_strided(parallel, timemajor):
     """
-    The gather reads a time-major block through its (nf, nt) view, with
-    windows that wrap around the end.
+    The gather reads a time-major block through its (nf, nt) view (or a
+    channel-major array), with windows that wrap around the end, on numba's
+    threads or on the calling thread.
     """
     rng = np.random.default_rng(0)
     nt, nf, ntc = 1000, 300, 700
     T = rng.integers(0, 256, size=(nt, nf), dtype=np.uint8)
+    X = T.T if timemajor else np.ascontiguousarray(T.T)
     lo = rng.integers(0, 3 * nt, size=nf).astype(np.int64)
     out = np.empty((nf, ntc), dtype=np.float32)
-    compact(out, T.T, lo)
+    compact(out, X, lo, parallel=parallel)
     w = np.arange(ntc)
     ref = np.stack([T[(lo[ii] + w) % nt, ii] for ii in range(nf)])
     assert np.array_equal(out, ref)

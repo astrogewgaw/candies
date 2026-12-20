@@ -5,7 +5,7 @@ import pytest
 from numba import cuda, njit
 
 from candies.base import Candy, Slice
-from candies.featurize import Featurizer, znorm
+from candies.featurize import Featurizer, featurize, znorm
 
 
 def test_cpu(datadir):
@@ -211,3 +211,32 @@ def test_cpu_threads(datadir, nt, wbin, dm, dtype):
     for dd, dmt in out[1:]:
         assert np.array_equal(dd, out[0][0])
         assert np.array_equal(dmt, out[0][1])
+
+
+@pytest.mark.skipif(not cuda.is_available(), reason="CUDA is not available.")
+def test_gpu_threads(datadir):
+    """
+    GPU jobs run as threads sharing one CUDA context: featurizing several
+    candidates at once on the GPU gives exactly the CPU's features.
+    """
+    from typing import cast
+
+    from candies.base import Candies
+    from candies.interfaces import Interface
+
+    cases = CASES * 2
+    gpu = featurize(
+        Candies(items=[randomcandy(datadir, *case) for case in cases]),
+        interface=cast(Interface, None),
+        gpuid=0,
+        njobs=4,
+        store=True,
+    )
+    assert len(gpu) == len(cases)
+    for candy, case in zip(gpu, cases):
+        cpu = Featurizer["CPU"](randomcandy(datadir, *case), store=True)()
+        assert cpu is not None
+        assert candy.dedispersed is not None and cpu.dedispersed is not None
+        assert candy.dmtransform is not None and cpu.dmtransform is not None
+        assert np.allclose(candy.dedispersed.data, cpu.dedispersed.data, atol=1e-5)
+        assert np.allclose(candy.dmtransform.data, cpu.dmtransform.data, atol=1e-5)

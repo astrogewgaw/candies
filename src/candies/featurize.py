@@ -1,4 +1,5 @@
 import os
+import threading
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import cast
@@ -32,7 +33,7 @@ def finite(x: float) -> float:
     return x
 
 
-@njit(cache=True, boundscheck=False, error_model="numpy")
+@njit(cache=True, boundscheck=False, error_model="numpy", nogil=True)
 def znorm2d(X: np.ndarray) -> np.ndarray:
     nr, nc = X.shape
     Y = np.empty((nr, nc), dtype=np.float64)
@@ -577,78 +578,120 @@ def layout(f: "Featurizer") -> tuple[np.ndarray, int]:
     return lo, ntc
 
 
-@njit(cache=True, boundscheck=False, parallel=True)
-def compactrows(out, T, lo):
+@njit(cache=True, boundscheck=False, nogil=True)
+def compactblock(out, T, lo, b):
     """
-    out[ii, w] = T[(lo[ii] + w) % nt, ii], for a time-major (nt, nf) T. For
-    each block of 64 channels, T's rows are read in order across the union of
-    the block's windows: each row's 64 samples are one cache line, and the
-    writes go to 64 sequential streams, so both sides stay in cache and TLB.
+    The rows of `compactrows` for channels 64 * b + [0, 64): T's rows are read
+    in order across the union of the block's windows. Each row's 64 samples are
+    one cache line, and the writes go to 64 sequential streams, so both sides
+    stay in cache and TLB.
     """
     nt, nf = T.shape
     ntc = out.shape[1]
-    for b in prange((nf + 63) // 64):
-        i0 = b * 64
-        i1 = min(i0 + 64, nf)
-        vlo = lo[i0]
-        vhi = lo[i0]
-        for ii in range(i0 + 1, i1):
-            vlo = min(vlo, lo[ii])
-            vhi = max(vhi, lo[ii])
-        r = vlo % nt
-        for v in range(vlo, vhi + ntc):
-            for ii in range(i0, i1):
-                w = v - lo[ii]
-                if (w >= 0) and (w < ntc):
-                    out[ii, w] = T[r, ii]
-            r += 1
-            if r == nt:
-                r = 0
+    i0 = b * 64
+    i1 = min(i0 + 64, nf)
+    vlo = lo[i0]
+    vhi = lo[i0]
+    for ii in range(i0 + 1, i1):
+        vlo = min(vlo, lo[ii])
+        vhi = max(vhi, lo[ii])
+    r = vlo % nt
+    for v in range(vlo, vhi + ntc):
+        for ii in range(i0, i1):
+            w = v - lo[ii]
+            if (w >= 0) and (w < ntc):
+                out[ii, w] = T[r, ii]
+        r += 1
+        if r == nt:
+            r = 0
+
+
+@njit(cache=True, boundscheck=False, nogil=True)
+def compactchannel(out, X, lo, ii):
+    """
+    Channel ii of `compactchannels`: one or two contiguous runs.
+    """
+    nt = X.shape[1]
+    ntc = out.shape[1]
+    j = lo[ii] % nt
+    n1 = min(ntc, nt - j)
+    out[ii, :n1] = X[ii, j : j + n1]
+    out[ii, n1:] = X[ii, : ntc - n1]
+
+
+@njit(cache=True, boundscheck=False, parallel=True)
+def compactrows(out, T, lo):
+    """
+    out[ii, w] = T[(lo[ii] + w) % nt, ii], for a time-major (nt, nf) T, on
+    numba's threads, one block of 64 channels at a time.
+    """
+    for b in prange((T.shape[1] + 63) // 64):
+        compactblock(out, T, lo, b)
+
+
+@njit(cache=True, boundscheck=False, nogil=True)
+def compactrowsserial(out, T, lo):
+    """
+    `compactrows` on the calling thread, without the GIL.
+    """
+    for b in range((T.shape[1] + 63) // 64):
+        compactblock(out, T, lo, b)
 
 
 @njit(cache=True, boundscheck=False, parallel=True)
 def compactchannels(out, X, lo):
     """
-    out[ii, w] = X[ii, (lo[ii] + w) % nt], for a channel-major (nf, nt) X:
-    each channel's window is one or two contiguous runs.
+    out[ii, w] = X[ii, (lo[ii] + w) % nt], for a channel-major (nf, nt) X, on
+    numba's threads.
     """
-    nt = X.shape[1]
-    ntc = out.shape[1]
     for ii in prange(X.shape[0]):
-        j = lo[ii] % nt
-        n1 = min(ntc, nt - j)
-        out[ii, :n1] = X[ii, j : j + n1]
-        out[ii, n1:] = X[ii, : ntc - n1]
+        compactchannel(out, X, lo, ii)
 
 
-def compact(out: np.ndarray, X: np.ndarray, lo: np.ndarray) -> None:
+@njit(cache=True, boundscheck=False, nogil=True)
+def compactchannelsserial(out, X, lo):
+    """
+    `compactchannels` on the calling thread, without the GIL.
+    """
+    for ii in range(X.shape[0]):
+        compactchannel(out, X, lo, ii)
+
+
+def compact(
+    out: np.ndarray, X: np.ndarray, lo: np.ndarray, parallel: bool = True
+) -> None:
     """
     out[ii, w] = X[ii, (lo[ii] + w) % nt], for w in [0, ntc) and ntc <= nt,
     reading X in its own memory order: row by row for a time-major slice
     viewed as (nf, nt) (what the interfaces return), channel by channel
-    otherwise.
+    otherwise. With parallel=False it runs on the calling thread only, without
+    the GIL, for callers that are threads themselves: numba's default thread
+    pool cannot be entered from several threads at once.
     """
     if X.strides[0] < X.strides[1]:
-        compactrows(out, X.T, lo)
+        (compactrows if parallel else compactrowsserial)(out, X.T, lo)
     else:
-        compactchannels(out, X, lo)
+        (compactchannels if parallel else compactchannelsserial)(out, X, lo)
 
 
-_pinned: dict[np.dtype, np.ndarray] = {}
+# The GPU's state is kept per thread: featurize() runs GPU jobs as threads that
+# share one CUDA context, each with its own stream and pinned buffer.
+_gpustate = threading.local()
 
 
 def gpupinned(shape: tuple[int, int], dtype: np.dtype) -> np.ndarray:
     """
-    A page-locked host buffer, reused across candidates (each run synchronises
-    before returning) and grown as needed, so copies to the GPU run at full
-    speed without a pinned allocation per candidate.
+    A page-locked host buffer for this thread, reused across candidates (each
+    run synchronises before returning) and grown as needed, so copies to the
+    GPU run at full speed without a pinned allocation per candidate.
     """
+    pinned = _gpustate.pinned
     n = shape[0] * shape[1]
-    buf = _pinned.get(dtype)
+    buf = pinned.get(dtype)
     if (buf is None) or (buf.size < n):
         size = max(n, int(1.5 * buf.size)) if buf is not None else n
         buf = cuda.pinned_array(size, dtype=dtype)  # type: ignore
-        _pinned[dtype] = buf
+        pinned[dtype] = buf
     return buf[:n].reshape(shape)
 
 
@@ -666,21 +709,19 @@ def gpudtype(X: np.ndarray) -> np.dtype:
     return np.dtype(np.float32)
 
 
-_gpuid: int | None = None
-
-
 def gpuselect(gpuid: int) -> None:
     """
-    Select a GPU once per process and keep its context alive, instead of
+    Select a GPU once per thread and keep its context alive, instead of
     creating and destroying a context for every candidate.
     """
-    global _gpuid
-    if _gpuid != gpuid:
-        if _gpuid is not None:
-            _pinned.clear()
+    current = getattr(_gpustate, "gpuid", None)
+    if current != gpuid:
+        if current is not None:
+            _gpustate.pinned.clear()
             cuda.close()
         cuda.select_device(gpuid)
-        _gpuid = gpuid
+        _gpustate.gpuid = gpuid
+        _gpustate.pinned = {}
 
 
 @dataclass
@@ -751,7 +792,7 @@ class GPUFeaturizer(Featurizer):
 
         lo, ntc = layout(self)
         data = gpupinned((self.nf, ntc), gpudtype(self.data))
-        compact(data, self.data, lo)
+        compact(data, self.data, lo, parallel=self.nthreads != 1)
         zero = gpuzeroof(data)
         datadevice = cuda.to_device(data, stream=stream)
         starts = (np.int64(self.j0) + self.shifts - lo) % ntc
@@ -865,17 +906,23 @@ def featurize(
     snratio: float = 0.1,
 ) -> Candies:
     """
-    Featurize candidates, `njobs` at a time (with joblib). Each job's kernels
-    use its share of the cores, so the two levels of parallelism do not
-    oversubscribe them.
+    Featurize candidates, `njobs` at a time (with joblib). CPU jobs are
+    processes, and each one's kernels use its share of the cores, so the two
+    levels of parallelism do not oversubscribe them. GPU jobs are threads that
+    share one CUDA context, so that one job's host work (slicing and gathering,
+    without the GIL) overlaps another's copies and kernels.
     """
-    nthreads = max(1, (os.cpu_count() or 1) // effective_n_jobs(njobs))
+    njobs = effective_n_jobs(njobs)
+    if gpuid >= 0:
+        prefer, nthreads = "threads", (1 if njobs > 1 else 0)
+    else:
+        prefer, nthreads = "processes", max(1, (os.cpu_count() or 1) // njobs)
     return Candies(
         items=cast(
             list[Candy],
             [
                 candy
-                for candy in Parallel(n_jobs=njobs)(
+                for candy in Parallel(n_jobs=njobs, prefer=prefer)(
                     delayed(_)()
                     for _ in [
                         Featurizer["CPU" if gpuid < 0 else "GPU"](
