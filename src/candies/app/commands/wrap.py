@@ -26,6 +26,7 @@ def wrap(
 ):
     import numpy as np
 
+    from candies.app.datafiles import bydatafile
     from candies.base import Candies, CandiesError
     from candies.classify import classify
     from candies.featurize import featurize
@@ -34,13 +35,9 @@ def wrap(
     if out is None:
         out = Path.cwd()
 
-    df = Candies.load(candidates).pandas
-    if datafile is not None:
-        df["fn"] = df["fn"].fillna(str(datafile))
-
-    for fn, group in df.groupby("fn"):
+    for fn, group in bydatafile(Candies.load(candidates), datafile):
         try:
-            face = FileInterface[interface].load(fn=str(fn))
+            face = FileInterface[interface].load(fn=fn)
         except KeyError:
             raise CandiesError("INVALID INTERFACE. ABORT.")
         made = []

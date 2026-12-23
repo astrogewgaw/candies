@@ -70,7 +70,7 @@ Each command module imports its heavy dependencies **inside the function body**.
   - With `zoom=True`, the DM range is `dm ± deltadm`, where `deltadm` is derived from the S/N-loss criterion (`snratio`). Otherwise the range is `0..2·dm`.
   - `featurize()` fans out over candidates with joblib. CPU jobs are processes, and each gets `ncores // njobs` numba threads (`Featurizer.nthreads`). The CPU kernels and gathers use `prange` over outputs that don't interact, each computed by one thread in a fixed order, so results don't depend on the thread count. GPU jobs are threads sharing one CUDA context, with thread-local device selection and pinned buffers; they use the serial, GIL-free gathers (`compact(..., parallel=False)`), because numba's default thread pool can't be entered from several threads at once.
   - The dispersion constant is `4.1488064239e3` (MHz² s). Frequencies always run from `fh` down to `fl`.
-- **`classify.py`**: the ONNX classifier. `REGISTRY` maps model ids `a`–`k` to Zenodo URLs and MD5 hashes. Models are cached in `$ONNX_HOME`, or in `~/onxxmodels` when that variable is unset (the code spells it `onxx`; renaming it would orphan models that users have already downloaded). Inputs are batches of shape `(B, 256, 256, 1)`, where input 0 is the dedispersed image and input 1 is the DMT. `probability = output[:, 1]` and `label = probability >= 0.5`. The execution provider is CUDA, then ROCm, then CPU, in that order of preference. GPU providers are added only when `gpuid >= 0`.
+- **`classify.py`**: the ONNX classifier. `REGISTRY` maps model ids `a`–`k` to Zenodo URLs and MD5 hashes. Models are cached in `$ONNX_HOME`, or in `~/onnxmodels` when that variable is unset. Older versions misspelled it `~/onxxmodels`; `onnxdir` still uses that folder when it is the only one there. Inputs are batches of shape `(B, 256, 256, 1)`, where input 0 is the dedispersed image and input 1 is the DMT. `probability = output[:, 1]` and `label = probability >= 0.5`. The execution provider is CUDA, then ROCm, then CPU, in that order of preference. GPU providers are added only when `gpuid >= 0`.
 - **`logging.py`**: structlog setup. It renders pretty console output on a TTY or in IPython and JSON otherwise.
 
 ## Conventions
@@ -85,4 +85,5 @@ Each command module imports its heavy dependencies **inside the function body**.
 ## Known pitfalls
 
 - Never create a `src/candies/app.py` module next to the `src/candies/app/` package. A package normally takes precedence over a module of the same name, so this would break the `candies` CLI only if `app/__init__.py` were ever removed. It would still confuse readers and tools.
-- Known bugs are tracked as a TODO list in `BUGS.md`. Check it before debugging odd behaviour. When you fix one, tick it off there; when you find a new one, add it.
+- Channel 0 is always the highest frequency. SIGPROC files with `foff >= 0` are refused (`base.checkfoff`), as SIGPROC's own `dedisperse` does; raw GMRT files that start at the lowest frequency are flipped (as a view) in `GMRTFile.slice`.
+- The number of channels must be a multiple of 256. `Featurizer` raises a `CandiesError` otherwise.

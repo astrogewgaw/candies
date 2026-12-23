@@ -8,9 +8,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from priwo import writehdr
+from astropy.coordinates import Angle
+from priwo import readfil, writefil, writehdr
 
-from candies.base import Candy, Slice
+from candies.base import Candies, CandiesError, Candy, Slice, sigprocangle
 from candies.featurize import Featurizer, compact
 from candies.interfaces import FileInterface
 
@@ -195,3 +196,117 @@ def test_save_roundtrip(datadir, tmp_path):
             assert ds.compression == COMPRESSION["compression"]
             assert ds.compression_opts == COMPRESSION["compression_opts"]
             assert ds.shuffle
+
+
+def test_save_formats(tmp_path):
+    """
+    Candidates are saved by suffix, and unsupported formats are refused.
+    """
+    candies = Candies(items=[Candy(wbin=1, dm=26.8, snr=10.0, t0=0.8)])
+    fn = tmp_path / "cands.csv"
+    candies.save(fn)
+    assert [c.dm for c in Candies.load(fn)] == [26.8]
+    for suffix in (".singlepulse", ".xyz"):
+        with pytest.raises(CandiesError):
+            candies.save(tmp_path / f"cands{suffix}")
+
+
+def test_ascending_sigproc(filfile, tmp_path):
+    """
+    Filterbank files whose channels ascend in frequency are refused.
+    """
+    fn, _ = filfile
+    meta, data = readfil(fn)
+    bad = tmp_path / "ascending.fil"
+    writefil({**meta, "foff": abs(meta["foff"])}, data, bad)
+    with pytest.raises(CandiesError, match="DESCENDING"):
+        FileInterface["sigproc"].load(fn=bad)
+    with pytest.raises(CandiesError, match="DESCENDING"):
+        Slice.load(bad)
+
+
+@pytest.mark.parametrize("t0", [0.8, 0.05])
+def test_ascending_gmrt(datadir, tmp_path, t0):
+    """
+    Raw GMRT files give the same slices and features in either channel order.
+    """
+    s = Slice.load(datadir / "test.highres.h5")
+    out = []
+    for name, f0, df, data in [
+        ("down", s.fh, -s.df, s.data),
+        ("up", s.fh - (s.nf - 1) * s.df, s.df, s.data[::-1]),
+    ]:
+        fn = tmp_path / f"{name}.raw"
+        np.ascontiguousarray(data.T).tofile(fn)
+        fn.with_suffix(".hdr").write_text(
+            f"Date : 01/01/2025\nUTC : 00:00:00.000\nCoordinates : 03:32:59, 54:34:43\n"
+            f"Num Channels : {s.nf}\nChannel width : {df}\nFrequency Ch.1 : {f0}\n"
+            f"Num bits/sample : 8\nSampling Time : {s.dt * 1e6}\n"
+        )
+        face = FileInterface["gmrt"].load(fn=fn)
+        candy = face.slice(Candy(wbin=1, dm=26.8, snr=10.0, t0=t0))
+        assert candy.sliced is not None
+        X = candy.sliced.data
+        candy = Featurizer["CPU"](candy)()
+        assert candy is not None
+        assert candy.dedispersed is not None and candy.dmtransform is not None
+        out.append((X, candy.dedispersed.data, candy.dmtransform.data))
+    assert np.array_equal(out[0][0], out[1][0])
+    assert np.allclose(out[0][1], out[1][1], atol=1e-5)
+    assert np.allclose(out[0][2], out[1][2], atol=1e-5)
+
+
+@pytest.mark.parametrize("nf", [128, 300])
+def test_channel_count(datadir, nf):
+    s = Slice.load(datadir / "test.highres.h5")
+    candy = Candy(wbin=1, dm=26.8, snr=10.0, t0=0.8)
+    candy.sliced = replace(s, data=s.data[:nf], nf=nf)
+    with pytest.raises(CandiesError, match="MULTIPLE OF 256"):
+        Featurizer["CPU"](candy)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32, np.float64])
+def test_store_fil(datadir, tmp_path, dtype):
+    """
+    Slices survive a round trip through `.fil`, whatever their `nbits` says.
+    """
+    s = Slice.load(datadir / "test.highres.h5")  # RA and DEC in radians.
+    data = s.data.astype(dtype)
+    if np.issubdtype(dtype, np.floating):
+        data += 0.5
+    fn = tmp_path / "out.fil"
+    replace(s, data=data, extras={**s.extras, "begmjd": 60000.5}).store(fn)
+    back = Slice.load(fn)
+    assert np.array_equal(back.data, data)
+    assert (back.fh, back.df, back.dt) == (s.fh, s.df, s.dt)
+    assert back.fl == pytest.approx(s.fl)
+    assert back.extras["tstart"] == 60000.5
+    for key, angle, unit in [("src_raj", "ra", "hourangle"), ("src_dej", "dec", "deg")]:
+        ref = Angle(s.extras[angle], "rad").to_string(unit=unit, sep="", pad=True)
+        assert back.extras[key] == pytest.approx(float(ref), abs=1e-3)
+
+
+def test_sigprocangle():
+    assert sigprocangle("03h32m59.4s", 1) == pytest.approx(33259.4)
+    assert sigprocangle("-0.0d-5.0m-3.2s", 1) == pytest.approx(-503.2)
+    assert sigprocangle(-np.pi / 4, 180 / np.pi) == pytest.approx(-450000.0)
+    assert sigprocangle(np.pi, 12 / np.pi) == pytest.approx(120000.0)
+
+
+def test_no_datafile(tmp_path, monkeypatch):
+    """
+    Candidates that name no data file are skipped with a warning.
+    """
+    from candies.app import datafiles
+    from candies.logging import log
+
+    warnings = []
+    monkeypatch.setattr(log, "warning", warnings.append, raising=False)
+    named = Candy(wbin=1, dm=1.0, snr=10.0, t0=0.8, extras={"datafile": "a.fil"})
+    unnamed = Candy(wbin=1, dm=2.0, snr=10.0, t0=0.8)
+    candies = Candies(items=[named, unnamed])
+    assert [fn for fn, _ in datafiles.bydatafile(candies)] == ["a.fil"]
+    assert len(warnings) == 1 and "1 of 2" in warnings[0]
+    groups = dict(datafiles.bydatafile(candies, tmp_path / "b.fil"))
+    assert set(groups) == {"a.fil", str(tmp_path / "b.fil")}
+    assert len(warnings) == 1

@@ -7,7 +7,7 @@ import numpy as np
 from priwo import readhdr
 from typing_extensions import Self
 
-from candies.base import Candy, Slice
+from candies.base import Candy, Slice, checkfoff
 from candies.interfaces.base import FileInterface, padded
 
 
@@ -27,14 +27,8 @@ class SIGPROCFile(FileInterface):
         nbits = hdr["nbits"]
         nt = int(fn.stat().st_size - nskip) // nf // (nbits // 8)
 
-        if df < 0:
-            df = abs(df)
-            bw = nf * df
-            fl = fh - bw + (0.5 * df)
-        else:
-            fl = fh
-            bw = nf * df
-            fh = fl + bw - (0.5 * df)
+        checkfoff(df, fn)
+        df = abs(df)
 
         hdr["datafile"] = str(fn)
 

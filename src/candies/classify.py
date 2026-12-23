@@ -72,11 +72,16 @@ REGISTRY = {
 
 
 def onnxdir() -> Path:
-    return (
-        Path(onnxhome)
-        if (onnxhome := os.environ.get("ONNX_HOME"))
-        else Path(os.environ.get("HOME", os.getcwd())) / "onxxmodels"
-    )
+    """
+    The model cache: `$ONNX_HOME`, or else `~/onnxmodels`. Older versions
+    misspelled the latter as `~/onxxmodels`; that folder is still used if it is
+    the only one there, so that its models are not downloaded again.
+    """
+    if onnxhome := os.environ.get("ONNX_HOME"):
+        return Path(onnxhome)
+    home = Path(os.environ.get("HOME", os.getcwd()))
+    new, old = home / "onnxmodels", home / "onxxmodels"
+    return old if old.is_dir() and not new.is_dir() else new
 
 
 def calcmd5(fn: str | Path) -> str:
@@ -156,7 +161,7 @@ def classify(
     providers.append("CPUExecutionProvider")
 
     modeldir = onnxdir()
-    modeldir.mkdir(exist_ok=True)
+    modeldir.mkdir(parents=True, exist_ok=True)
     modelpath = loadmodel(modelid)
     onnxsession = ort.InferenceSession(str(modelpath), providers=providers)
 

@@ -66,14 +66,16 @@ class GMRTFile(FileInterface):
         hdr["coords"] = f"{ra} {dec}"
 
         if hdr["df"] < 0:
+            hdr["ascending"] = False
             hdr["fh"] = hdr["f0"]
             hdr["df"] = abs(hdr["df"])
             hdr["bw"] = hdr["nf"] * hdr["df"]
             hdr["fl"] = hdr["fh"] - hdr["bw"] + (0.5 * hdr["df"])
         else:
-            hdr["fl"] = hdr["f0"]
+            hdr["ascending"] = True
             hdr["bw"] = hdr["nf"] * hdr["df"]
-            hdr["fh"] = hdr["fl"] + hdr["bw"] - (0.5 * hdr["df"])
+            hdr["fh"] = hdr["f0"] + (hdr["nf"] - 1) * hdr["df"]
+            hdr["fl"] = hdr["fh"] - hdr["bw"] + (0.5 * hdr["df"])
 
         hdr["nt"] = fn.stat().st_size // hdr["nf"] // (hdr["nbits"] // 8)
         hdr["datafile"] = str(fn)
@@ -105,12 +107,15 @@ class GMRTFile(FileInterface):
             )
 
         def block(n0: int, n: int) -> np.ndarray:
-            return np.frombuffer(
+            data = np.frombuffer(
                 mm,
                 dtype=dtype,
                 count=n * self.nf,
                 offset=(n0 * self.nf) * (self.nbits // 8),
             ).reshape(-1, self.nf)
+            # Raw GMRT files can start at the lowest frequency, but channel 0 of
+            # a slice is always the highest one.
+            return data[:, ::-1] if self.extras["ascending"] else data
 
         # CASE 1: the data we need is firmly within the file, so no padding.
         if (N0 >= 0) and (N0 + NR) <= self.nt:

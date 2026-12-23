@@ -93,6 +93,19 @@ class Featurizer(Registry, recursive=False, suffix="Featurizer"):
     interface: Interface | None = None
     nthreads: int = 0
 
+    def __post_init__(self) -> None:
+        # Channels are averaged down to 256 in whole groups.
+        if self.candy.sliced is not None:
+            nf = self.candy.sliced.data.shape[0]
+        elif self.interface is not None:
+            nf = self.interface.nf
+        else:
+            return
+        if (nf < 256) or (nf % 256 != 0):
+            raise CandiesError(
+                f"NUMBER OF CHANNELS ({nf}) IS NOT A MULTIPLE OF 256. ABORT."
+            )
+
     @property
     def sliced(self) -> Slice:
         if (self.candy.sliced is None) and (self.interface is None):

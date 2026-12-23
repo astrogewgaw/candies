@@ -17,21 +17,16 @@ def store(
 ):
     from rich.progress import track
 
+    from candies.app.datafiles import bydatafile
     from candies.base import Candies, CandiesError
     from candies.interfaces import FileInterface
 
     if storeto is None:
         storeto = Path.cwd()
 
-    candies = Candies.load(candidates)
-
-    df = candies.pandas
-    if datafile is not None:
-        df["fn"] = df["fn"].fillna(str(datafile))
-
-    for fn, group in df.groupby("fn"):
+    for fn, group in bydatafile(Candies.load(candidates), datafile):
         try:
-            face = FileInterface[interface].load(fn=str(fn))
+            face = FileInterface[interface].load(fn=fn)
         except KeyError:
             raise CandiesError("INVALID INTERFACE. ABORT.")
         for candy in track(

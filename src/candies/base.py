@@ -38,6 +38,37 @@ class CandiesError(Exception):
     pass
 
 
+def checkfoff(foff: float, fn: str | Path) -> None:
+    """
+    Refuse filterbank files whose channels are not in descending order of
+    frequency. The header can describe them (`foff > 0`), but the convention is
+    that `fch1` is the highest frequency: SIGPROC's `dedisperse` refuses such
+    files as well, and PRESTO assumes that they do not occur.
+    """
+    if foff >= 0:
+        raise CandiesError(
+            f"CHANNELS IN {fn} ARE NOT IN DESCENDING ORDER (FOFF = {foff}). ABORT."
+        )
+
+
+def sigprocangle(angle: str | float, perradian: float) -> float:
+    """
+    An angle as SIGPROC headers store it: `hhmmss.s` or `ddmmss.s`, as a float.
+    Takes strings such as `03h32m59.4s` or `-10d05m03.2s`, or radians, with
+    `perradian` the number of hours or degrees in a radian.
+    """
+    if isinstance(angle, str):
+        negative = angle.strip().startswith("-")
+        x, m, s = (abs(float(_)) for _ in re.split(r"[hdms]", angle)[:3])
+    else:
+        negative = angle < 0
+        # Rounded first, so that the seconds never come out as 60.
+        m, s = divmod(round(abs(float(angle)) * perradian * 3600, 4), 60)
+        x, m = divmod(m, 60)
+    value = x * 1e4 + m * 1e2 + s
+    return -value if negative else value
+
+
 @dataclass
 class Dedispersed:
     nt: int
@@ -275,14 +306,10 @@ class Slice:
                 dt = meta["tsamp"]
                 nbits = meta["nbits"]
 
-                if df < 0:
-                    df = abs(df)
-                    bw = nf * df
-                    fl = fh - bw + (0.5 * df)
-                else:
-                    fl = fh
-                    bw = nf * df
-                    fh = fl + bw - (0.5 * df)
+                checkfoff(df, fn)
+                df = abs(df)
+                bw = nf * df
+                fl = fh - bw + (0.5 * df)
 
                 return cls(
                     fn=fn,
@@ -342,29 +369,43 @@ class Slice:
                     dataset.dims[1].label = b"time"
                     dataset.dims[0].label = b"frequency"
             case ".fil":
+                # The samples may be wider than `nbits` says (padded slices are
+                # floats), so the header follows the data. SIGPROC has no 64-bit
+                # floats, so those are written as 32-bit ones.
+                data = self.data
+                if data.dtype == np.float64:
+                    data = data.astype(np.float32)
                 hdr = {
+                    "size": 0,  # Not written, but `writefil` needs the key.
                     "nifs": 1,
                     "data_type": 1,
                     "fch1": self.fh,
                     "foff": -self.df,
                     "tsamp": self.dt,
                     "nchans": self.nf,
-                    "nbits": self.nbits,
+                    "nbits": data.dtype.itemsize * 8,
                     "rawdatafile": str(fn),
-                    "tstart": self.extras.get("mjd", 0.0),
-                    "src_raj": self.extras.get("src_raj", 0.0),
-                    "src_dej": self.extras.get("src_dej", 0.0),
+                    "tstart": self.extras.get("begmjd", self.extras.get("mjd", 0.0)),
+                    "src_raj": 0.0,
+                    "src_dej": 0.0,
                     "machine_id": self.extras.get("machine_id", 0),
                     "barycentric": self.extras.get("barycentric", 0),
                     "telescope_id": self.extras.get("telescope_id", 0),
                     "pulsarcentric": self.extras.get("pulsarcentric", 0),
                     "source_name": self.extras.get("source_name", "UNKNOWN"),
                 }
-                if (ra := self.extras.get("ra", None)) is not None:
-                    hdr["src_raj"] = float("".join(re.split(r"[hms]", ra)[:-1]))
-                if (dec := self.extras.get("dec", None)) is not None:
-                    hdr["src_dej"] = float("".join(re.split(r"[dms]", dec)[:-1]))
-                writefil(hdr, self.data, fn)
+                for key, names, perradian in [
+                    ("src_raj", ("raj2000", "ra"), 12 / np.pi),
+                    ("src_dej", ("decj2000", "dec"), 180 / np.pi),
+                ]:
+                    if key in self.extras:
+                        hdr[key] = float(self.extras[key])
+                        continue
+                    for name in names:
+                        if name in self.extras:
+                            hdr[key] = sigprocangle(self.extras[name], perradian)
+                            break
+                writefil(hdr, data, fn)
             case _:
                 raise CandiesError("INVALID DATA FORMAT. ABORT.")
 
@@ -514,6 +555,10 @@ class Candy:
             gs = uplt.GridSpec(nrows=nrows, ncols=ncols)
 
             width, height = 2.5 * ncols, 3.0 * nrows
+            if not (showdd or showdmt):
+                # The row labels are drawn outside the table's axes: without
+                # room for them, the layout shrinks the axes to nothing.
+                width, height = 6.0, 6.0
             # Lay out and save at the same dpi, or matplotlib parses every
             # mathtext string twice (once per dpi), thrashing its small cache.
             fig = uplt.figure(
@@ -814,11 +859,10 @@ class Candies(MutableSequence):
 
     def save(self, x) -> None:
         if isinstance(x, str | Path):
-            {
-                ".h5": writeh5,
-                ".csv": writeyour,
-                ".singlepulse": "presto",
-            }[Path(x).suffix](self.items, x)
+            writers = {".h5": writeh5, ".csv": writeyour}
+            if (writer := writers.get(Path(x).suffix)) is None:
+                raise CandiesError("INVALID OUTPUT FORMAT. ABORT.")
+            writer(self.items, x)
         elif isinstance(x, list) and all(isinstance(_, str | Path) for _ in x):
             for candy, fn in zip(self.items, x):
                 candy.save(fn=fn)

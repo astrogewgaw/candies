@@ -21,7 +21,7 @@ def plotone(fn: Path, saveto: Path, dpi: int, save: bool, show: bool) -> bool:
             show=show,
             save=saveto / f"{candy.id}.png" if save else False,
         )
-    except Exception as ex:
+    except Exception as ex:  # noqa: BLE001
         log.error(f"Plotting failed for {fn}. ERROR: {ex!r}.")
         return False
     return True
