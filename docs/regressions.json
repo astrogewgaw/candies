@@ -1,1 +1,1 @@
-{"regressions": [["bench_featurize.CPUFeaturize.peakmem_featurize(32768, 32)", "graphs/branch-dev/machine-gha-ubuntu-latest/python-3.12/bench_featurize.CPUFeaturize.peakmem_featurize.json", {}, 8, 500715520.0, 476184576.0, [[null, 152, 476184576.0, 499953664.0]]]]}
+{"regressions": [["bench_featurize.Stages.time_znorm", "graphs/branch-dev/machine-gha-ubuntu-latest/python-3.12/bench_featurize.Stages.time_znorm.json", {}, null, 0.0012145869999926617, 0.0007883780000028651, [[null, 163, 0.0007883780000028651, 0.0012145869999926617]]]]}
