@@ -1,0 +1,35 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    env:
+      ONNX_HOME: ${{ github.workspace }}/../onnxmodels
+      NUMBA_CACHE_DIR: ${{ github.workspace }}/../numbacache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # setuptools_scm needs the tags.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../onnxmodels
+          key: onnxmodels-${{ hashFiles('src/candies/classify.py') }}
+      - run: pip install -e ".[test]"
+      - run: pytest -vvv
+      - name: GPU kernels on numba's CUDA simulator
+        env:
+          NUMBA_ENABLE_CUDASIM: "1"
+        run: pytest -vvv tests/test_kernels.py

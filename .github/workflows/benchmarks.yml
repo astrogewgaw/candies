@@ -1,0 +1,88 @@
+name: benchmarks
+
+on:
+  push:
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+jobs:
+  # Benchmark every pushed commit, and keep the results (plus the HTML report,
+  # served by GitHub Pages from the `docs/` folder) on the `asv-results` branch.
+  history:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: asv-results
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install asv virtualenv
+      - name: Check out stored results
+        run: |
+          mkdir -p .asv
+          if git ls-remote --exit-code --heads origin asv-results; then
+            git fetch origin asv-results
+            git worktree add -B asv-results .asv/store origin/asv-results
+          else
+            git worktree add --orphan -b asv-results .asv/store
+          fi
+          mkdir -p .asv/store/results
+          ln -sfn store/results .asv/results
+      - name: Run benchmarks
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          asv machine --machine gha-ubuntu-latest --yes
+          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$GITHUB_SHA"
+          else
+            range="$GITHUB_SHA^!"
+          fi
+          set +e
+          asv run --machine gha-ubuntu-latest --skip-existing-commits "$range"
+          echo "status=$?" >> "$GITHUB_ENV"
+      - name: Publish and store results
+        run: |
+          git show-ref --verify --quiet refs/heads/dev || git branch dev origin/dev || true
+          asv publish
+          rm -rf .asv/store/docs
+          cp -r .asv/html .asv/store/docs
+          touch .asv/store/docs/.nojekyll
+          cd .asv/store
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "📈 Benchmarks for ${GITHUB_SHA::8}."
+          git push origin asv-results
+          exit "$status"
+
+  # Compare a PR with dev. Informational only: GitHub's shared runners are noisy.
+  compare:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install asv virtualenv
+      - name: Compare with dev
+        run: |
+          asv machine --yes
+          set -o pipefail
+          asv continuous --factor 1.15 --split origin/dev HEAD | tee compare.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo '### asv: `dev` vs this PR'; echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
